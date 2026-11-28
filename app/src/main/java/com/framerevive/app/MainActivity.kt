@@ -964,10 +964,12 @@ class MainActivity : Activity() {
         return SlideContext(photos,cachedIds,{ cached(it).exists() },::cachedSize,{ p -> p.id in cachedIds && gate(p) },hashes,d.widthPixels,d.heightPixels,
             prefs.getBoolean("collages",true),prefs.getInt("collageEvery",20),enabledThemes(),
             prefs.getBoolean("pairs",true),playHistory,gate,fill = prefs.getBoolean("crop",true),
-            today = LocalDate.now(),memoryDays = prefs.getInt("memoryDays",14),dayIndexOverride = dayIndex(),recentPercent = prefs.getInt("recentPercent",50),recency = Recency.of(prefs.getString("recencyBias",null)))
+            today = LocalDate.now(),memoryDays = prefs.getInt("memoryDays",14),dayIndexOverride = dayIndex(),recentPercent = prefs.getInt("recentPercent",50),recency = Recency.of(prefs.getString("recencyBias",null)),
+            saved = savedCollages.list(), favoritePercent = favoriteShare().percent)
     }
     private fun markDisplayed(slide:FrameSlide,fromHistory:Boolean=false) {
         lastSlide=slide; history.record(slide,fromHistory)
+        if(slide.collage && !fromHistory) { val ids=slide.photos.map { it.id }; historyWriter.execute { runCatching { savedCollages.markShown(ids, System.currentTimeMillis()) } } }
         updateFavoriteBadge()
         if(!fromHistory) {
             collageCadence.displayed(slide.collage)

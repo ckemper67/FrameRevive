@@ -61,4 +61,10 @@ class SavedCollagesTest {
         assertEquals(listOf("ok1"), store.list().map { it.id })
         assertNull(store.picture("../evil"))
     }
+
+    @Test fun markingAShownCollageSurvivesARestart() {
+        val dir = File(temp.root, "c")
+        SavedCollages(dir).apply { save(listOf("a", "b"), byteArrayOf(1), 10L); markShown(listOf("b", "a"), 99L) }
+        assertEquals(99L, SavedCollages(dir).apply { load() }.list().single().lastShownMs)
+    }
 }

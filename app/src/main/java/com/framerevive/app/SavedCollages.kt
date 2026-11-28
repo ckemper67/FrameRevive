@@ -47,6 +47,13 @@ class SavedCollages(private val dir: File) {
         return record
     }
 
+    /** Notes that the collage made of these photos was on screen now, so the one shown longest ago replays first. */
+    @Synchronized fun markShown(photoIds: List<String>, now: Long) {
+        val c = find(photoIds) ?: return
+        records[c.id] = c.copy(lastShownMs = now)
+        persist()
+    }
+
     @Synchronized fun picture(id: String): ByteArray? =
         if (id in records) runCatching { File(dir, "$id.jpg").readBytes() }.getOrNull() else null
 
