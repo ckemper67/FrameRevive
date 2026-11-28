@@ -25,6 +25,44 @@ class SlideChooserTest {
 
     private fun SlideChooser.showSingles(n: Int) = repeat(n) { cadence.displayed(false) }
 
+    private fun replayContext(saved: List<SavedCollage>, percent: Int, photos: List<FramePhoto> = singles + group) =
+        SlideContext(photos, photos.map { it.id }.toSet(), { true }, { landscape }, { true }, emptyMap(), 1920, 1080,
+            true, 5, setOf("day"), false, saved = saved, favoritePercent = percent, random = Random(3))
+    private val savedPair = SavedCollage("a1", 1L, 0L, listOf("s2", "s3"))
+
+    @Test fun aSavedCollageComesBackWhenTheFavoritesShareAllowsIt() {
+        val chooser = chooser(singles + group)
+        chooser.showSingles(5)
+        val ctx = replayContext(listOf(savedPair), 200)
+        val ready = chooser.preloadPlan(ctx, 3).map { it.id }
+        assertTrue("its photos are planned for download", ready.containsAll(savedPair.photoIds))
+        val slide = chooser.next(ctx, null)!!
+        assertEquals(SlideMode.COLLAGE, slide.mode)
+        assertEquals(savedPair.photoIds.toSet(), slide.photos.map { it.id }.toSet())
+    }
+
+    @Test fun noReplayWhenFavoritesAreOffOrAPhotoIsGoneFromTheAlbum() {
+        for ((saved, percent, photos) in listOf(
+            Triple(savedPair, 0, singles + group),
+            Triple(savedPair, 200, (singles + group).filter { it.id != "s3" }))) {
+            val chooser = chooser(photos)
+            chooser.showSingles(5)
+            val ctx = replayContext(listOf(saved), percent, photos)
+            chooser.preloadPlan(ctx, 3)
+            val slide = chooser.next(ctx, null)!!
+            assertTrue("a day's collage is shown instead", slide.photos.all { it.id.startsWith("d") })
+        }
+    }
+
+    @Test fun theSavedCollageShownLongestAgoReplaysFirst() {
+        val older = SavedCollage("b2", 2L, 500L, listOf("s6", "s7"))
+        val chooser = chooser(singles + group)
+        chooser.showSingles(5)
+        val ctx = replayContext(listOf(older, savedPair.copy(lastShownMs = 900L)), 200)
+        chooser.preloadPlan(ctx, 3)
+        assertEquals(older.photoIds.toSet(), chooser.next(ctx, null)!!.photos.map { it.id }.toSet())
+    }
+
     @Test fun emptyQueueGivesNoSlide() {
         assertEquals(null, chooser(emptyList()).next(context(), null))
     }

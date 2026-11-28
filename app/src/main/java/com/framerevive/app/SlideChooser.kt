@@ -22,6 +22,8 @@ class SlideContext(
     val recentPercent: Int = 50,
     /** How strongly newer days are preferred when a collage is drawn recent: the singles' own setting. */
     val recency: Recency = Recency.DEFAULT,
+    /** The collages the owner saved as favorites, and the favorites setting's share of slots (0 turns replays off). */
+    val saved: List<SavedCollage> = emptyList(), val favoritePercent: Int = 0,
     /** The source of each collage's recent-or-plain flip and day draw; seeded in tests. */
     val random: kotlin.random.Random = kotlin.random.Random.Default) {
     /** A fresh draw for one collage: recent with probability recentPercent / 100, else plain. */
@@ -100,9 +102,31 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
     /** Whose turn it is among the enabled themes; "On this day" follows the memories share of the mix slider. */
     private val turns = ThemeTurns()
     private var proposedTheme: CollageTheme? = null
+    /** The saved collage the plan was made from, when this turn replays one. */
+    private var replay: SavedCollage? = null
     private var firstTheme: CollageTheme? = null
+    private var replayed = false
 
     override fun due(ctx: SlideContext, cadence: CollageCadence) = ctx.collages && cadence.due(ctx.collageEvery)
+
+    /**
+     * A saved collage to show again, or null. It takes a share of the collage slots that is rarer than a favorite photo's
+     * (the favorites share halved: one in forty, twenty or ten collages), and is the one shown longest ago whose photos are
+     * all still in the album. Chosen where the next collage is planned, so its photos are downloaded in time.
+     */
+    private fun replayCandidate(ctx: SlideContext, avoid: Set<String>): SavedCollage? {
+        if (ctx.saved.isEmpty() || ctx.favoritePercent <= 0 || ctx.random.nextDouble() >= ctx.favoritePercent / 200.0) return null
+        val wanted = ctx.saved.flatMapTo(HashSet()) { it.photoIds }
+        val present = HashSet<String>()
+        for (p in ctx.photos) if (p.id in wanted) present += p.id
+        return ctx.saved.filter { c -> present.containsAll(c.photoIds) && c.photoIds.none { it in avoid } && c.photoIds.size in CollageCadence.MIN_PHOTOS..CollageCadence.MAX_PHOTOS }
+            .minWithOrNull(compareBy<SavedCollage> { it.lastShownMs }.thenBy { it.savedMs })
+    }
+
+    private fun photosOf(ctx: SlideContext, c: SavedCollage): List<FramePhoto> {
+        val byId = ctx.photos.filter { it.id in c.photoIds }.associateBy { it.id }
+        return c.photoIds.mapNotNull { byId[it] }
+    }
 
     private fun enabled(ctx: SlideContext): List<CollageTheme> = CollageThemes.all.filter { it.id in ctx.themes }.ifEmpty { listOf(CollageThemes.DAY) }
 
@@ -132,6 +156,15 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
         val themes = inTurn(ctx)
         firstTheme = themes.first()
         // The plan made ahead first (its photos are the ones downloaded), then each theme in turn.
+        // A saved collage planned for this turn goes first; if its photos do not tile now, the turn falls back to the themes.
+        replay?.let { saved ->
+            val photos = photosOf(ctx, saved)
+            if (photos.size == saved.photoIds.size && photos.all { it.id !in avoid }) {
+                val selected = fit(ctx, photos, photos.size, avoid, last)
+                if (selected.size == photos.size) { proposedTheme = null; replayed = true; return selected }
+            }
+        }
+        replayed = false
         val attempts = ArrayList<Pair<CollageTheme, List<FramePhoto>>>()
         planTheme?.takeIf { plan.size >= CollageCadence.MIN_PHOTOS }?.let { attempts += it to plan }
         for (theme in themes) if (theme !== planTheme) attempts += theme to theme.candidates(ctx, queue, count, avoid, lastDay)
@@ -145,13 +178,13 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
 
     override fun chosen(queue: SlideQueue, photos: List<FramePhoto>) {
         shown++
-        if (proposedTheme !== firstTheme) fallbacks++
+        if (!replayed && proposedTheme !== firstTheme) fallbacks++
         queue.take(photos)
-        lastThemeId = proposedTheme?.id
+        if (!replayed) lastThemeId = proposedTheme?.id
         lastDay = photos.first().date()
-        plan = emptyList(); planTheme = null
+        plan = emptyList(); planTheme = null; replay = null
         // The next collage starts with the theme after the one just shown.
-        proposedTheme?.let { turns.fired(it) }
+        if (!replayed) proposedTheme?.let { turns.fired(it) }
     }
 
     /** The photos to have ready, nearest first, naming the next collage's photos before it falls due. */
@@ -162,6 +195,10 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
         // The photos have to be chosen here, while there is still time to download them: choosing them only when the
         // collage falls due leaves nothing cached, the layout finds no usable shapes and the collage is skipped.
         val planned = if (soon) {
+            if (plan.size < CollageCadence.MIN_PHOTOS) {
+                replay = replayCandidate(ctx, emptySet())
+                if (replay != null) { plan = photosOf(ctx, replay!!); planTheme = null }
+            }
             if (plan.size < CollageCadence.MIN_PHOTOS) {
                 for (theme in inTurn(ctx)) {
                     val pool = theme.candidates(ctx, queue, CollageCadence.MAX_PHOTOS, emptySet(), lastDay)
@@ -232,7 +269,7 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
         inTurn(ctx).firstNotNullOfOrNull { theme -> theme.candidates(ctx, queue, count, previewed, lastDay).takeIf { it.isNotEmpty() } }.orEmpty().take(6)
 
     /** The catalog changed, so candidates chosen from the old one are stale. */
-    fun forgetPlan() { plan = emptyList(); planTheme = null }
+    fun forgetPlan() { plan = emptyList(); planTheme = null; replay = null }
 
     fun resetForAlbum() { forgetPlan(); lastDay = null; lastThemeId = null; turns.reset() }
 }

@@ -1,7 +1,7 @@
 # Plan: favorites and Google, and saving a collage as a favorite
 
 Status (2026-11-27): parts 1 and 2 are built (the list of stars not yet in Google, `FavoritesInGoogle`; saving a collage, `SavedCollages`, with a
-"Saved collages" card on the Setup tab); part 3, replaying them, is proposed. It follows `favorites-plan.md` (the favorites store, the star button, the
+"Saved collages" card on the Setup tab); part 3, replaying them, is built without the saved-picture fallback. It follows `favorites-plan.md` (the favorites store, the star button, the
 "Frame favorites" album) and `collage-mix-plan.md`. The options were reviewed; where the review was unsure of Google's rules,
 the point is marked to verify.
 
@@ -60,7 +60,9 @@ reports the deep link works for starring); how often matching by byte copy or ca
 
 1. The list of stars not yet in Google, with the links (built).
 2. Saving a collage (recipe and picture) when the owner stars during one, listed on the controls page with download and delete (built; a second star on the same collage removes it).
-3. Replaying saved collages in the collage turns by the favorites share, with the fallback to the saved picture.
+3. Replaying saved collages in the collage turns by the favorites share (built). As built, a saved collage replays only while all its
+   photos are still in the album and tile the frame again; otherwise the turn falls back to the themes. The fallback to the saved
+   picture is not built: the picture stays on the controls page to download.
 
 ## Not done
 
