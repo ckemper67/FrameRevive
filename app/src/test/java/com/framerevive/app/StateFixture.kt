@@ -6,7 +6,7 @@ object StateFixture {
     fun sample(title: String = "Family", caption: String = "March 4, 2021") = FrameApi.Snapshot(
         version = "0.5.26-alpha", timeMs = 1_795_969_000_000, zoneId = "America/Los_Angeles", zoneOffsetSeconds = -28_800,
         health = FrameApi.Health(needsSetup = false, legacySession = false, shared = true, syncing = false, busy = false, setupMessage = null),
-        album = FrameApi.Album(title, 3204, 2, null, null, null, null, null, null, null, null),
+        album = FrameApi.Album(title, "https://photos.app.goo.gl/FixtureAlbum", 3204, 2, null, null, null, null, null, null, null, null),
         now = FrameApi.Now(7, caption, false, false, false, false, false, false, listOf(FrameApi.Tile(0.0, 0.0, 1.0, 1.0, TILE_URL))),
         favorites = FrameApi.Favorites(0, 0, 0, null, null, 0, 0, 0, null, 0, 0, 0, FrameApi.FavoriteAlbum("Frame favorites", 12, 10, 1, 1, null, 1L, 2L)),
         settings = FrameApi.Settings(30, 55, true, true, true, true, true, "picture", true, false, "22:00", "07:00", true, "pause", "off", "off", 50, 14,

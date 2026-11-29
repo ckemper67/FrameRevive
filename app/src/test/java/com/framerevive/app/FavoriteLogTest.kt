@@ -1,6 +1,7 @@
 package com.framerevive.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,10 +23,9 @@ class FavoriteLogTest {
         assertEquals(4, back.total()); assertEquals(3, back.on(100)); assertEquals(1, back.on(101))
     }
 
-    @Test fun theSentenceSaysWhatWasShown() {
-        assertTrue(FavoriteLog().sentence(100, 0).startsWith("No favorite has been shown"))
+    @Test fun aDayTenDaysBackIsOutsideTheWeek() {
         val log = FavoriteLog(); log.record(100, 2); log.record(90, 4)
-        val text = log.sentence(100, 5)
-        assertTrue("a day ten days back is outside the week: $text", text.contains("2 today, 2 in the last 7 days, 6 since") && text.endsWith("(5 different ones)."))
+        assertEquals(2, log.on(100)); assertEquals(2, log.lastDays(100, 7)); assertEquals(6, log.total()); assertEquals(90L, log.firstDay())
+        assertNull(FavoriteLog().firstDay())
     }
 }

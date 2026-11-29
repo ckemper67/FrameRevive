@@ -133,5 +133,4 @@ class FrameUpdater(private val activity: Activity) {
     }
     fun installAllowed(): Boolean = activity.packageManager.canRequestPackageInstalls()
     fun hasStaged(): Boolean = staged.exists()
-    fun panel(): String = "<p>${FrameRemote.escape(status)}</p><p>Android install permission: ${if (activity.packageManager.canRequestPackageInstalls()) "allowed" else "not yet allowed"}. ${if (staged.exists()) "A verified APK is staged." else "No APK staged."}</p>"
 }

@@ -26,11 +26,4 @@ class FavoriteLog {
             }
         }
     }
-
-    /** The sentence for the controls page. [distinct] is how many different favorites have been shown at all. */
-    fun sentence(today: Long, distinct: Int): String {
-        val first = firstDay() ?: return "No favorite has been shown since counting began."
-        val since = java.time.LocalDate.ofEpochDay(first).format(FrameCaption.SHORT_DATE)
-        return "Favorites shown: ${on(today)} today, ${lastDays(today, 7)} in the last 7 days, ${total()} since $since ($distinct different ones)."
-    }
 }

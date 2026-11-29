@@ -56,7 +56,7 @@ object FrameApi {
     /** One clickable area of the picture on screen, as shares of its width and height, with the Google Photos address it opens. */
     data class Tile(val left: Double, val top: Double, val right: Double, val bottom: Double, val url: String)
     data class Health(val needsSetup: Boolean, val legacySession: Boolean, val shared: Boolean, val syncing: Boolean, val busy: Boolean, val setupMessage: String?)
-    data class Album(val title: String, val photoCount: Int, val pending: Int, val lastSuccessfulSync: Long?, val lastSyncAttempt: Long?, val lastCountCheck: Long?,
+    data class Album(val title: String, val sharedLink: String?, val photoCount: Int, val pending: Int, val lastSuccessfulSync: Long?, val lastSyncAttempt: Long?, val lastCountCheck: Long?,
                      val observedCount: Int?, val lastSyncError: String?, val lastCountError: String?, val lastPhotoError: String?, val lastPhotoErrorAt: Long?)
     /** What is on screen. [caption] is the dates the frame shows, as it shows them; [collage] and [pair] are false for a single photo; [starred] is true when
      *  any photo on screen is a favorite, and [slideFavorite] when the Favorite button would remove it (for a collage, when it is a saved collage). */
@@ -92,9 +92,9 @@ object FrameApi {
                         val favorites: Favorites, val settings: Settings, val deck: Deck, val preload: Preload, val collages: Collages, val pairs: Pairs,
                         val device: Device, val update: Update, val previewNote: String?)
 
-    /** The snapshot as JSON. It has no field for the controls address, the album links, the fingerprint, the favorites backup or the lists of
-     *  starred photos and saved collages. The one place an address appears is [Now.photoTiles]: the Google Photos page of each photo on screen,
-     *  which carries its album's share key, exactly as the page's own picture links do. */
+    /** The snapshot as JSON. It has no field for the controls address, the certificate fingerprint, the favorites backup or the lists of starred
+     *  photos and saved collages. Addresses with the album's share key appear in two places only, as on the page: [Album.sharedLink] and the Google
+     *  Photos page of each photo on screen ([Now.photoTiles]). */
     fun stateJson(s: Snapshot): String = encode(linkedMapOf(
         "ok" to true, "version" to s.version, "timeMs" to s.timeMs, "zoneId" to s.zoneId, "zoneOffsetSeconds" to s.zoneOffsetSeconds,
         "health" to s.health.fields(), "album" to s.album.fields(), "now" to s.now.fields(), "favorites" to s.favorites.fields(), "settings" to s.settings.fields(),
@@ -103,7 +103,7 @@ object FrameApi {
         "previewNote" to s.previewNote))
 
     private fun Health.fields() = linkedMapOf("needsSetup" to needsSetup, "legacySession" to legacySession, "shared" to shared, "syncing" to syncing, "busy" to busy, "setupMessage" to setupMessage)
-    private fun Album.fields() = linkedMapOf("title" to title, "photoCount" to photoCount, "pending" to pending, "lastSuccessfulSync" to lastSuccessfulSync, "lastSyncAttempt" to lastSyncAttempt,
+    private fun Album.fields() = linkedMapOf("title" to title, "sharedLink" to sharedLink, "photoCount" to photoCount, "pending" to pending, "lastSuccessfulSync" to lastSuccessfulSync, "lastSyncAttempt" to lastSyncAttempt,
         "lastCountCheck" to lastCountCheck, "observedCount" to observedCount, "lastSyncError" to lastSyncError, "lastCountError" to lastCountError, "lastPhotoError" to lastPhotoError,
         "lastPhotoErrorAt" to lastPhotoErrorAt)
     private fun Now.fields() = linkedMapOf("shownStamp" to shownStamp, "caption" to caption, "collage" to collage, "pair" to pair, "starred" to starred, "slideFavorite" to slideFavorite,
@@ -127,6 +127,14 @@ object FrameApi {
     private fun Device.fields() = linkedMapOf("hardwareSleep" to hardwareSleep, "deviceOwner" to deviceOwner, "lastGesture" to lastGesture, "lastGestureAt" to lastGestureAt,
         "lastPowerEvent" to lastPowerEvent, "nextWAKE" to nextWAKE)
     private fun Update.fields() = linkedMapOf("status" to status, "installAllowed" to installAllowed, "staged" to staged, "updateResult" to updateResult)
+
+    /** How many favorites the share puts on screen a day, and how many days pass before a given favorite comes back; both null when the share is off,
+     *  there are no favorites, or no slot is left for them. A list shorter than the day's favorite slots shows each one at most once a day. */
+    fun favoritePace(count: Int, percent: Int, slotsPerDay: Double): Pair<Double?, Double?> {
+        if (percent <= 0 || count <= 0) return null to null
+        val perDay = (slotsPerDay * percent / 100.0).coerceAtMost(count.toDouble()).coerceAtLeast(0.0)
+        return if (perDay <= 0.0) null to null else perDay to count / perDay
+    }
 
     /** Parses the page's tile lines (`left,top,right,bottom,address`) into [Tile]s, skipping any line that is not one. */
     fun tiles(lines: String): List<Tile> = lines.lines().mapNotNull { line ->

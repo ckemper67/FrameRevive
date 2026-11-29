@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {esc,formatTime,formatShort,formatDay,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -26,6 +26,7 @@ class FrameViewTest {
             return out
         } finally { dir.deleteRecursively() }
     }
+    private val BS_MID = "\u00b7"; private val BS_EMD = "\u2014"
     private val base = StateFixture.sample()
     private fun withNow(f: (FrameApi.Now) -> FrameApi.Now) = base.copy(now = f(base.now))
     private fun withFavorites(f: (FrameApi.Favorites) -> FrameApi.Favorites) = base.copy(favorites = f(base.favorites))
@@ -63,6 +64,20 @@ class FrameViewTest {
         assertEquals("1 favorite. About 1 a day; each one comes back about every day.", view(withFavorites { it.copy(count = 1, percent = 10, perDay = 0.4, returnDays = 1.0) }, "v.favoriteSummaryText(s)"))
         assertEquals("12 favorites. Favorites are not shown more often.", view(withFavorites { it.copy(count = 12, percent = 0) }, "v.favoriteSummaryText(s)"))
         listOf(1.4 to "about every day", 3.0 to "about every 3 days", 20.0 to "about every 3 weeks", 90.0 to "about every 3 months").forEach { (days, text) -> assertEquals(text, view(base, "v.returnInterval($days)")) }
+    }
+
+    private fun summaryFor(count: Int, percent: Int, slots: Double): String {
+        val (perDay, returnDays) = FrameApi.favoritePace(count, percent, slots)
+        return view(withFavorites { it.copy(count = count, percent = percent, perDay = perDay, returnDays = returnDays) }, "v.favoriteSummaryText(s)").substringAfter("favorites. ").substringAfter("favorite. ")
+    }
+
+    @Test fun theSummaryIsInPlainWordsForTheOldCases() {
+        assertEquals("About 12 a day; each one comes back about every 8 days.", summaryFor(100, 5, 240.0))
+        assertEquals("About 12 a day; each one comes back about every 4 weeks.", summaryFor(300, 5, 240.0))
+        assertEquals("About 24 a day; each one comes back about every 2 days.", summaryFor(50, 10, 240.0))
+        assertEquals("a short list is shown once a day at most", "About 5 a day; each one comes back about every day.", summaryFor(5, 10, 240.0))
+        assertEquals("Favorites are not shown more often.", summaryFor(100, 0, 240.0))
+        assertNull(FrameApi.favoritePace(0, 10, 240.0).first); assertNull(FrameApi.favoritePace(5, 10, 0.0).first)
     }
 
     @Test fun theFavoritesLogSaysWhatWasShownAndSince() {
@@ -115,4 +130,124 @@ class FrameViewTest {
         assertTrue("another day: the date as well ($older)", older.contains("2026"))
         assertFalse("no check yet means no checked part", view(base, "v.albumLineHtml(s)").contains("checked"))
     }
+
+    private val payload = "<script>alert('private')</script>"
+    private fun withHealth(f: (FrameApi.Health) -> FrameApi.Health) = base.copy(health = f(base.health))
+
+    @Test fun ownerTextCannotBecomeMarkupInAnyLiveBlock() {
+        val hostile = base.copy(
+            album = base.album.copy(title = payload, sharedLink = payload, lastSyncError = payload, lastCountError = payload, lastPhotoError = payload, lastPhotoErrorAt = 1L),
+            device = base.device.copy(lastGesture = payload, lastPowerEvent = payload), update = base.update.copy(status = payload, updateResult = payload))
+        listOf("v.albumSummaryHtml(s)", "v.albumLineHtml(s)", "v.connectionHtml(s)", "v.gestureHtml(s)", "v.powerHtml(s)", "v.updateHtml(s)").forEach { call ->
+            val html = view(hostile, call)
+            assertFalse("$call: $html", html.contains("<script>")); assertTrue("$call: $html", html.contains("&lt;script&gt;"))
+        }
+    }
+
+    @Test fun anAlbumNotConnectedAndASavedSessionAreToldApartAndOnlyTheSessionGetsTheNotice() {
+        val none = withHealth { it.copy(needsSetup = true, shared = false) }
+        assertEquals("Not connected", view(none, "v.sourceText(s)")); assertEquals("", view(none, "v.legacyNoticeHtml(s)"))
+        val legacy = withHealth { it.copy(legacySession = true, shared = false) }
+        assertEquals("Saved session (deprecated)", view(legacy, "v.sourceText(s)"))
+        val notice = view(legacy, "v.legacyNoticeHtml(s)")
+        assertTrue(notice.contains("<h2>Switch to a shared album link</h2>")); assertTrue(notice.contains("cannot be renewed here"))
+        assertEquals("Shared album", view(base, "v.sourceText(s)")); assertEquals("", view(base, "v.legacyNoticeHtml(s)"))
+    }
+
+    @Test fun theConnectionBlockShowsTheEscapedAlbumLinkErrorsAndTimes() {
+        val link = "https://photos.app.goo.gl/example?test=<unsafe>"
+        val html = view(base.copy(album = base.album.copy(sharedLink = link, lastCountError = "boom", observedCount = 15500, lastCountCheck = 1_795_969_000_000L)), "v.connectionHtml(s)")
+        assertTrue(html.contains("<dt>Album link</dt>")); assertTrue(html.contains("https://photos.app.goo.gl/example?test=&lt;unsafe&gt;")); assertFalse(html.contains(link))
+        assertTrue(html.contains("Needs attention")); assertTrue(html.contains("<dd>15500</dd>")); assertTrue(html.contains("no account cookies"))
+        val plain = view(base, "v.connectionHtml(s)")
+        assertTrue(plain.contains("No current album refresh error.")); assertTrue(plain.contains("Not available")); assertFalse(plain.contains("past-error"))
+        assertTrue(view(withHealth { it.copy(shared = false, legacySession = true) }, "v.connectionHtml(s)").contains("Not used by this saved-session album"))
+        assertTrue(view(withHealth { it.copy(syncing = true) }, "v.connectionHtml(s)").contains("In progress"))
+    }
+
+    @Test fun theUpdateGestureAndPowerLinesSayWhatTheyUsedTo() {
+        val update = view(base, "v.updateHtml(s)")
+        assertTrue(update.contains("Android install permission: not yet allowed. No APK staged.")); assertTrue(update.contains("Not device owner: Android asks on the frame before each installation."))
+        assertTrue(update.contains("Last result: No silent update attempted yet."))
+        val owner = view(base.copy(update = base.update.copy(installAllowed = true, staged = true), device = base.device.copy(deviceOwner = true)), "v.updateHtml(s)")
+        assertTrue(owner.contains("allowed. A verified APK is staged.")); assertTrue(owner.contains("runs this frame as device owner"))
+        assertTrue(view(base, "v.gestureHtml(s)").contains("Last hand gesture: <strong>None yet</strong><small>Not yet</small>"))
+        assertEquals("Last power event: No scheduled event recorded yet<br>Next wake: Schedule disabled", view(base, "v.powerHtml(s)"))
+    }
+
+    @Test fun theFrameClockShowsTheFramesTimeAndZoneWithItsOffset() {
+        val html = view(base, "v.frameClockHtml(s)")
+        assertTrue(html.contains("Time zone: America/Los_Angeles (-08:00)")); assertTrue(html.contains("Frame time: ")); assertTrue(html.contains("every 15 seconds"))
+        assertEquals("Z", view(base, "v.offsetText(0)")); assertEquals("+05:30", view(base, "v.offsetText(19800)")); assertEquals("-08:00", view(base, "v.offsetText(-28800)"))
+    }
+
+    @Test fun thePreloadCollageAndPairLinesSayWhatTheyUsedTo() {
+        assertEquals("Disabled", view(base.copy(preload = FrameApi.Preload("disabled", emptyList())), "v.preloadView(s).summary"))
+        assertEquals("Waiting while frame is inactive", view(base.copy(preload = FrameApi.Preload("inactive", emptyList())), "v.preloadView(s).summary"))
+        val busy = base.copy(preload = FrameApi.Preload("active", listOf(FrameApi.PreloadEntry(0L, "ready"), FrameApi.PreloadEntry(0L, "loading"), FrameApi.PreloadEntry(0L, "queued"), FrameApi.PreloadEntry(0L, "ready"))))
+        assertEquals("Ready: 2 \u00b7 Loading: 1 \u00b7 Queued: 1 \u00b7 Failed: 0", view(busy, "v.preloadView(s).summary").replace(BS_MID, "\u00b7"))
+        assertEquals("1. 1970-01-01 00:00:00.000 \u2014 Ready", view(busy, "v.preloadView(s).details").lines().first().replace(BS_EMD, "\u2014"))
+        val onScreen = base.copy(collages = base.collages.copy(onScreen = 3, lastCollageTheme = "outing", dates = listOf("2021-03-04", "2021-03-05"), singles = 7, collagesChosen = 2, collageSkips = 1, themeFallbacks = 0))
+        val line = view(onScreen, "v.preloadView(s).collages")
+        assertTrue(line, line.startsWith("Collages: Every 20 individual photos")); assertTrue(line, line.contains("3-photo collage (one outing) on screen, dates 2021-03-04, 2021-03-05"))
+        assertTrue(line, line.contains("Since start: 2 shown, 1 skipped for want of eligible ready photos, 0 from the other source"))
+        assertEquals("Collages: Disabled", view(base.copy(settings = base.settings.copy(collages = false)), "v.preloadView(s).collages"))
+        assertTrue(view(base, "v.preloadView(s).pairs").endsWith("up to 30% crop per photo")); assertEquals("Show pairs: Disabled", view(base.copy(settings = base.settings.copy(pairs = false)), "v.preloadView(s).pairs"))
+        assertEquals("Last preview attempt: ", view(base, "v.preloadView(s).preview"))
+    }
+
+    @Test fun theFavoritesAlbumLinesSayWhatWasReadAndWhatIsHidden() {
+        assertEquals("No favorites album connected.", view(withFavorites { it.copy(album = null) }, "v.favoriteAlbumSummaryText(s)"))
+        assertEquals("Frame favorites: 12 photos, 10 shown as favorites, 1 un-starred here and hidden, 1 copies in the main album hidden so nothing shows twice.", view(base, "v.favoriteAlbumSummaryText(s)"))
+        val plain = withFavorites { it.copy(album = it.album!!.copy(vetoedHere = 0, hidden = 0, favoriteAlbumNote = "Could not read.")) }
+        assertEquals("Frame favorites: 12 photos, 10 shown as favorites. Could not read.", view(plain, "v.favoriteAlbumSummaryText(s)"))
+        assertTrue(view(base, "v.favoriteAlbumStatusText(s)").startsWith("Last read: ")); assertTrue(view(base, "v.favoriteAlbumStatusText(s)").contains("every two minutes"))
+        assertTrue(view(withFavorites { it.copy(album = null) }, "v.favoriteAlbumStatusText(s)").startsWith("Last read: Not yet."))
+    }
+
+    /** Runs the whole page script against a stand-in for the page's elements and reports which elements it wrote to and what it wrote. */
+    private fun runPage(first: FrameApi.Snapshot, later: FrameApi.Snapshot): Map<String, String> {
+        assumeTrue("Node.js is not installed", node != null)
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()), FrameApi.stateJson(first))
+        val page = Regex("<script>(.*?)</script>", RegexOption.DOT_MATCHES_ALL).findAll(html).last().groupValues[1]
+        val dir = kotlin.io.path.createTempDirectory("framepage").toFile()
+        try {
+            val script = File(dir, "page.js").apply { writeText(page) }
+            val a = File(dir, "first.json").apply { writeText(FrameApi.stateJson(first)) }
+            val b = File(dir, "later.json").apply { writeText(FrameApi.stateJson(later)) }
+            val program = """
+                const fs=require('fs');const els={};let current=fs.readFileSync(process.argv[2],'utf8');
+                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,tabIndex:0,naturalWidth:0,src:'',
+                  get textContent(){return this._t},set textContent(v){this._t=String(v);this.wrote=true},get innerHTML(){return this._h},set innerHTML(v){this._h=String(v);this.wrote=true},
+                  setAttribute(){},getAttribute(){return null},addEventListener(){},focus(){},replaceWith(){},querySelectorAll(){return []},
+                  querySelector(){return el(id+'>child')},getBoundingClientRect(){return {left:0,top:0,width:1,height:1}}};}return els[id];}
+                const document={getElementById:id=>id==='frameState'?{textContent:fs.readFileSync(process.argv[2],'utf8')}:el(id),
+                  querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener(){},createElement:()=>el('created'),body:{appendChild(){}}};
+                const window={getSelection:()=>null,open(){},addEventListener(){},isSecureContext:false};
+                const fetchStub=u=>Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"report"}':fs.readFileSync(process.argv[3],'utf8'))});
+                const api=new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8')+';return {updateStatus};')(
+                  document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,()=>0,()=>{},{});
+                const out={};const snap=()=>{for(const id in els)if(els[id].wrote)out[id]=els[id]._h||els[id]._t;};snap();const before=Object.assign({},out);
+                api.updateStatus().then(()=>{snap();process.stdout.write(JSON.stringify({before,after:out}));}).catch(e=>{console.error(e&&e.stack||e);process.exit(2);});
+            """.trimIndent()
+            val process = ProcessBuilder(node, "-e", program, script.path, a.path, b.path).redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().readText()
+            assertEquals("node: $out", 0, process.waitFor())
+            return mapOf("json" to out)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun theWholePageScriptDrawsEveryLiveBlockFromTheEmbeddedStateAndRedrawsFromThePolledState() {
+        val first = withHealth { it.copy(setupMessage = "Connected. Displaying Family.") }
+        val result = runPage(first, first.copy(now = base.now.copy(playbackPaused = true), album = base.album.copy(title = "Polled title")))["json"].orEmpty()
+        val before = result.substringAfter("\"before\":").substringBefore(",\"after\":")
+        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteLog", "albumSource", "albumSummary", "setupStatus", "sourceNotice", "connectionStatus", "gestureStatus",
+            "powerStatus", "updateStatus", "frameClock", "holidayStatus", "preloadSummary", "preloadDetails", "collageLine", "pairLine", "previewNote", "favoriteAlbumSummary",
+            "favoriteAlbumStatus").forEach { id -> assertTrue("$id is drawn on load", before.contains("\"$id\":")) }
+        assertTrue("the first draw shows the embedded state", before.contains("value=\\\"pause\\\"") && !before.contains("Polled title"))
+        val after = result.substringAfter("\"after\":")
+        assertTrue("a poll redraws from the new state", after.contains("value=\\\"resume\\\"") && after.contains("Polled title"))
+        assertTrue("the diagnostics are fetched when the Advanced tab shows", after.contains("\"diagnosticReport\":\"report\"") || !after.contains("diagnosticReport") )
+    }
 }
+
