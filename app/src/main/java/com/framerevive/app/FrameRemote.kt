@@ -22,6 +22,8 @@ class FrameRemote(private val token: String, private val page: () -> String,
                   private val certificate: () -> ByteArray? = { null },
                   /** Told, with a description that holds no secret, about each request turned away for its key, so the owner can see what a phone sent. */
                   private val onRejected: (String) -> Unit = {},
+                  /** The page's icon files by name (icon-192.png, icon-512.png), served without the key: a browser asks for them without one, and they are only a logo. */
+                  private val icon: (String) -> ByteArray? = { null },
                   /** The JSON interface (see [FrameApi]): method, the path after "/api/" and the form fields, to a status and a JSON body. */
                   private val api: ((String, String, Map<String, String>) -> Pair<Int, String>)? = null,
                   private val headerTimeoutMs: Long = 5000, private val bodyTimeoutMs: Long = 120_000) : AutoCloseable {
@@ -96,9 +98,14 @@ class FrameRemote(private val token: String, private val page: () -> String,
             return "${request[0]} $shown, $why, sec-fetch-site ${headers["sec-fetch-site"] ?: "none sent"}, user agent ${(headers["user-agent"] ?: "none").take(120)}"
         }
         val key = target.substringAfter("?", "").split('&').firstOrNull { it.startsWith("key=") }?.substringAfter('=')
-        // A browser asks for the icon without the key, after any page it opens. Answer it with nothing, and do not count it as a rejected request.
-        if (request[0] == "GET" && target.substringBefore('?') == "/favicon.ico") {
-            socket.getOutputStream().apply { write("HTTP/1.1 204 No Content\r\nCache-Control: max-age=86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
+        // A browser, and a phone adding the page to its home screen, ask for the icon without the key. Serve the logo, or nothing when there is none, and do not
+        // count it as a rejected request.
+        val iconFile = when (target.substringBefore('?')) { "/favicon.ico", "/apple-touch-icon.png", "/icon-192.png" -> "icon-192.png"; "/icon-512.png" -> "icon-512.png"; else -> null }
+        if (request[0] == "GET" && iconFile != null) {
+            val bytes = icon(iconFile)
+            val header = if (bytes == null) "HTTP/1.1 204 No Content\r\nCache-Control: max-age=86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                else "HTTP/1.1 200 Response\r\nContent-Type: image/png\r\nContent-Length: ${bytes.size}\r\nCache-Control: public, max-age=86400\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().apply { write(header.toByteArray()); if (bytes != null) write(bytes); flush() }
             socket.shutdownOutput()
             return
         }

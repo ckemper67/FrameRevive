@@ -397,6 +397,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0,-2,1f))
             controls.addView(addressPanel)
             remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) }, certificate = { tls.certificate.encoded },
+                icon = { name -> runCatching { assets.open(name).use { it.readBytes() } }.getOrNull() },
                 onRejected = { description -> prefs.edit().putString("lastRejectedRequest", FrameDiagnostics.recent(prefs.getString("lastRejectedRequest", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $description")).apply() },
                 api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { controlsState().text["diagnostics"].orEmpty() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }

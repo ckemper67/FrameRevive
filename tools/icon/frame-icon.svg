@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <!-- The FrameRevive mark from the controls page header, on a solid square so a phone can crop it to any shape. -->
+  <rect width="192" height="192" fill="#1b1e24"/>
+  <defs><clipPath id="inside"><rect x="53" y="46" width="86" height="100" rx="9.5"/></clipPath></defs>
+  <g transform="translate(96 96) scale(1.15) translate(-96 -96)">
+    <g clip-path="url(#inside)"><ellipse cx="67.3" cy="119.4" rx="39.8" ry="31.9" fill="#e4bd7a"/></g>
+    <rect x="56.5" y="49.5" width="79" height="93" rx="6" fill="none" stroke="#90b8f8" stroke-width="7"/>
+  </g>
+</svg>

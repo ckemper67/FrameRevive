@@ -225,12 +225,26 @@ class FrameRemoteTest {
         }
     }
 
-    @Test fun aBrowsersIconRequestIsAnsweredWithNothingAndIsNotCountedAsRejected() {
+    @Test fun aBrowsersIconRequestIsAnsweredWithoutTheKeyAndIsNotCountedAsRejected() {
         val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
         FrameRemote("icon-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
-            assertEquals(204, request(s, "/favicon.ico").first)
+            assertEquals("without an icon the answer is empty", 204, request(s, "/favicon.ico").first)
             assertTrue("nothing was recorded", seen.isEmpty())
             assertEquals("everything else still needs the key", 403, request(s, "/other").first); assertEquals(1, seen.size)
+        }
+        val small = byteArrayOf(1, 2, 3); val big = byteArrayOf(4, 5, 6, 7)
+        FrameRemote("icon-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), icon = { name -> if (name == "icon-512.png") big else small }).use { s ->
+            fun raw(path: String) = ManagementTlsFixture.connect(s.port).use { socket ->
+                socket.soTimeout = 3000
+                socket.getOutputStream().apply { write("GET $path HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
+                socket.getInputStream().readBytes()
+            }
+            for (path in listOf("/favicon.ico", "/icon-192.png", "/apple-touch-icon.png")) {
+                val reply = raw(path); assertTrue(path, String(reply, Charsets.ISO_8859_1).startsWith("HTTP/1.1 200")); assertTrue(String(reply, Charsets.ISO_8859_1).contains("Content-Type: image/png"))
+                assertArrayEquals(path, small, reply.copyOfRange(reply.size - small.size, reply.size))
+            }
+            val large = raw("/icon-512.png"); assertArrayEquals(big, large.copyOfRange(large.size - big.size, large.size))
+            assertTrue("only the logo is open: other paths need the key", String(raw("/icon-1024.png"), Charsets.ISO_8859_1).startsWith("HTTP/1.1 403"))
         }
     }
 
