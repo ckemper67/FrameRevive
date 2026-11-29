@@ -6,6 +6,10 @@
 - **Albums**: connect a shared album link that opens without signing in; the Favorites album, stars not yet in Google, saved collages and the favorites backup.
 - **Advanced**: connection/activity details, copy diagnostics, upload and verify an APK, your private bookmark and HTTPS pairing help, recovery steps, and GitHub repository/releases links.
 
+The pairing help on Advanced explains how to trust the frame on an Android phone, with a **Download certificate** link (see `security-pairing.md`).
+
+The controls address on Advanced has a QR code beside it: scan it with a phone to open the controls there. It is drawn on the frame by the same encoder as the code on the frame's own screen, and nothing leaves the frame. On a phone the page is compact: Home has no heading, a healthy status is one line, and the picture and the four buttons (previous, pause or resume, next, favorite) fit on one screen.
+
 Saving: switches, menus and sliders save the moment you change them, and the page says "Saved." If the frame refuses a value it says why and puts the control back. Typed fields (seconds, brightness, sleep times, the memory window, photos between collages) wait for **Save settings**, which appears at the bottom of the page when one of them differs from what is saved. A switch is always saved together with the rest of its group as it was last saved, so a number you are still typing is never saved by accident.
 
 Old addresses ending in `#everyday`, `#setup` and `#debug` open Home, Albums and Advanced; `#favorites` opens the Favorites section of Albums.

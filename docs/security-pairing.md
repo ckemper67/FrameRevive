@@ -13,6 +13,18 @@ The certificate is self-signed for the frame's own hostname, so trust is granted
   Settings → General → VPN & Device Management, then enable full trust under
   Settings → General → About → Certificate Trust Settings.
 
+## Trusting the frame on an Android phone
+
+Chrome warns that the connection is not private the first time, because the frame signs its own certificate. Check that the address is your frame's, then choose **Advanced** and **Proceed to ... (unsafe)**; that lasts while the tab is open. To stop seeing the warning, install the certificate:
+
+1. On the frame, tap the slideshow with the Bluetooth mouse and read its certificate fingerprint.
+2. On the phone, open the controls page, go to Advanced, and under "HTTPS pairing & network help" tap **Download certificate**. This saves `framerevive-controls.crt`. The file comes over the connection you have not verified yet, which is why the next steps check the fingerprint before anything is trusted.
+3. In Settings, search for "certificate" and choose **Install a certificate** (on many phones under Security & privacy, More security settings, Encryption & credentials), then **CA certificate**, accept the warning, and pick the downloaded file. Android may ask you to set a screen lock first.
+4. In Encryption & credentials, **User credentials**, tap the certificate and check that its SHA-256 fingerprint matches the one on the frame. If it does not, remove it.
+5. Reopen the controls link in Chrome.
+
+Android shows a note that your network may be monitored for any certificate you install yourself. The certificate is only valid for this frame's own address. The menu names differ between phone makers; searching Settings for "certificate" finds the right screen. `GET /?key=...&cert=1` serves the certificate (it is public) and needs the same key as the page.
+
 ## Removing the certificate on another machine
 
 Each machine keeps its own copy, so removing it is per machine. Compare the SHA-256 fingerprint with the one
