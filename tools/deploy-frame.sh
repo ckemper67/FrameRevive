@@ -33,7 +33,7 @@ text() { sed -e 's#</p>.*##' -e 's/<[^>]*>/ /g' -e "s/&#39;/'/g" -e 's/&quot;/"/
 echo "Uploading $(basename "$APK")..."
 curl -sS --cacert "$PEM" -H "Content-Type: application/vnd.android.package-archive" --data-binary @"$APK" "${FRAME_LINK}&action=uploadApk" | text
 echo "Installing..."
-curl -sS --cacert "$PEM" -d action=installApk "$FRAME_LINK" | text
+curl -sS --cacert "$PEM" -X POST "${FRAME_LINK/\/?key=//api/action/installApk?key=}" | sed -e 's/.*"message":"\([^"]*\)".*/\1/'
 echo "Waiting for the install, then reading the version back..."
 sleep 20
 curl -sS --cacert "$PEM" "$FRAME_LINK" | grep -o '[0-9]\.[0-9]*\.[0-9]*-alpha[^< ]*' | sort -u

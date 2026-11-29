@@ -28,7 +28,7 @@ The page's own JavaScript does two POSTs; a script can do the same. Take the con
    then `openssl x509 -in frame.pem -noout -fingerprint -sha256`.
 2. Upload: `curl --cacert frame.pem -X POST -H 'Content-Type: application/vnd.android.package-archive'
    --data-binary @app-debug.apk '<controls link>&action=uploadApk'`. The reply says "verified" or why not.
-3. Install: `curl --cacert frame.pem -X POST -d action=installApk '<controls link>'`, then read the Debug page.
+3. Install: `curl --cacert frame.pem -X POST '<frame address>/api/action/installApk?key=<key>'`, then read the Debug page.
 
 `tools/deploy-frame.sh` does these three steps and refuses to send anything unless the certificate matches your keychain
 (or `FRAME_FINGERPRINT`): `FRAME_LINK='<controls link>' ./tools/deploy-frame.sh [app.apk]`. It never prints the link.

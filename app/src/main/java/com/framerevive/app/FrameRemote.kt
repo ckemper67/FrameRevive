@@ -14,7 +14,7 @@ import javax.net.ssl.SSLServerSocket
 
 /** LAN-only management. A random per-install secret is required on every request. */
 class FrameRemote(private val token: String, private val page: () -> String,
-                  private val apply: (Map<String, String>) -> String, private val server: SSLServerSocket,
+                  private val server: SSLServerSocket,
                   private val upload: ((java.io.InputStream, Int) -> String)? = null,
                   private val image: () -> ByteArray? = { null },
                   private val saved: (String) -> ByteArray? = { null },
@@ -181,13 +181,7 @@ class FrameRemote(private val token: String, private val page: () -> String,
             catch (_: Exception) { reply(socket, 400, "<p>APK upload or validation failed. See update status on the controls page.</p>") }
             return
         }
-        if (length !in 1..800_000) { reply(socket, 400, "Form is too large. Choose a small cookies.txt export."); return }
-        val bytes = ByteArray(length)
-        var read = 0
-        while (read < length) { val n = input.read(bytes, read, length - read); if (n < 0) error("Incomplete form"); read += n }
-        val fields = parseForm(bytes)
-        val result = synchronized(callbacks) { checkTime(); apply(fields) }
-        reply(socket, 200, "<!doctype html><meta name='viewport' content='width=device-width'><p>${escape(result)}</p><p><a href='?key=$token'>Back to frame settings</a></p>")
+        reply(socket, 404, "Not found.")
         } finally { bodyTimer.cancel(false) }
     }
     private fun parseForm(bytes: ByteArray): Map<String, String> = String(bytes, Charsets.UTF_8).split('&').filter { it.isNotEmpty() }.associate { entry ->
