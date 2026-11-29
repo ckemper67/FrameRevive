@@ -276,5 +276,20 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertTrue("the download link carries the key", help.contains("href=\"https://framerevive-07f78c36.local:8765/?key=abc&amp;cert=1\""))
         assertTrue("it tells the reader to compare the fingerprint before trusting", help.contains("fingerprint matches"))
     }
+
+    @Test fun thePageNamesItsIconForTheBrowserAndForAHomeScreenShortcut() {
+        val head = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet())).substringBefore("</head>")
+        assertTrue(head.contains("<link rel=\"icon\" type=\"image/png\" sizes=\"192x192\" href=\"/icon-192.png\">"))
+        assertTrue(head.contains("<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">")); assertTrue(head.contains("name=\"theme-color\""))
+    }
+
+    @Test fun theIconFilesAreRealPngsOfTheSizesTheyAreNamedFor() {
+        for ((name, size) in listOf("icon-192.png" to 192, "icon-512.png" to 512)) {
+            val bytes = java.io.File("src/main/assets/$name").readBytes()
+            assertEquals(name, listOf(0x89, 0x50, 0x4e, 0x47), bytes.take(4).map { it.toInt() and 0xff })
+            val width = java.nio.ByteBuffer.wrap(bytes, 16, 8).int; val height = java.nio.ByteBuffer.wrap(bytes, 20, 4).int
+            assertEquals(name, size, width); assertEquals(name, size, height)
+        }
+    }
 }
 
