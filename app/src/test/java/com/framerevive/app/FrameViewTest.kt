@@ -357,7 +357,10 @@ class FrameViewTest {
                   querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener:(t,f)=>{(handlers['doc:'+t]=handlers['doc:'+t]||[]).push(f);},createElement:()=>el('created'),body:{appendChild(){}}};
                 const window={getSelection:()=>null,open(){},addEventListener:(t,f)=>{(handlers['win:'+t]=handlers['win:'+t]||[]).push(f);},isSecureContext:false};
                 const navigator={onLine:true};
-                const fetchStub=u=>{requests.push(String(u));return fetchMode==='fail'?Promise.reject(new Error('offline')):Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"r"}':stateText)});};
+                const posts=[];let postReply='<p>Done.</p>';let postOk=true;
+                const fetchStub=(u,o)=>{requests.push(String(u));if(o&&o.method==='POST'){posts.push({url:String(u),body:String(o.body)});if(fetchMode==='fail')return Promise.reject(new Error('offline'));return Promise.resolve({ok:postOk,text:async()=>postReply});}return fetchMode==='fail'?Promise.reject(new Error('offline')):Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"r"}':stateText)});};
+                globalThis.FormData=class{constructor(f){return f.pairs||[];}};globalThis.DOMParser=class{parseFromString(t){const m=/<p>(.*?)<\/p>/.exec(t);return {querySelector:()=>m?{textContent:m[1]}:null};}};
+                const submit=(pairs,button)=>{for(const f of handlers['doc:submit']||[])f({preventDefault(){},submitter:button,target:{pairs}});};
                 const api=new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8')+';return {poll};')(
                   document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,(f,ms)=>{delays.push(ms);return delays.length;},()=>{},navigator);
                 delays.length=0;requests.length=0;
@@ -399,5 +402,33 @@ class FrameViewTest {
               process.stdout.write(JSON.stringify({hiddenRequests,hiddenScheduled,shownRequests:requests.length}));})();
         """.trimIndent())
         assertTrue(out, out.contains("\"hiddenRequests\":0,\"hiddenScheduled\":0")); assertFalse(out, out.contains("\"shownRequests\":0"))
+    }
+
+    @Test fun aButtonPostsItsFormWithTheButtonNameAndShowsTheFramesReply() {
+        val out = runScenario("""
+            (async()=>{fetchMode='ok';postReply='<p>Refreshing the album.</p>';
+              const button={name:'action',value:'refreshAlbum',disabled:false,setAttribute(){}};submit([['seconds','30']],button);await settle();
+              process.stdout.write(JSON.stringify({posts,message:message(),disabled:button.disabled}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"body\":\"seconds=30&action=refreshAlbum\"")); assertEquals(out, 1, Regex("\"url\"").findAll(out.substringAfter("\"posts\":").substringBefore("\"message\"")).count())
+        assertTrue(out, out.contains("\"message\":\"Refreshing the album.\"")); assertTrue("the button works again", out.contains("\"disabled\":false"))
+    }
+
+    @Test fun aRefusedButtonPostSaysSoAndBacksOffInsteadOfRetryingAtOnce() {
+        val out = runScenario("""
+            (async()=>{fetchMode='ok';postOk=false;const button={name:'action',value:'refreshAlbum',disabled:false,setAttribute(){}};
+              submit([],button);await settle();
+              process.stdout.write(JSON.stringify({message:message(),next:delays[delays.length-1]}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("Could not confirm the request.")); assertTrue(out, out.contains("\"next\":5000"))
+    }
+
+    @Test fun aSecondPressWhileOneIsSendingIsIgnored() {
+        val out = runScenario("""
+            (async()=>{fetchMode='ok';const button={name:'action',value:'refreshAlbum',disabled:false,setAttribute(){}};
+              submit([],button);submit([],button);await settle();
+              process.stdout.write(JSON.stringify({count:posts.length}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"count\":1"))
     }
 }
