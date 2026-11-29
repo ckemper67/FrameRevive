@@ -259,4 +259,22 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
             "preloadDetails", "collageLine", "pairLine", "previewNote").forEach { id -> assertTrue("$id is an empty shell", Regex("id=\"$id\"[^>]*></").containsMatchIn(html)) }
         assertFalse("the page no longer re-reads itself for status", html.contains("fetch(location.href,{cache:'no-store'})"))
     }
+
+    @Test fun theControlsAddressHasAQrCodeForThePhoneBesideTheLinkAndNoneWithoutALink() {
+        val link = "https://framerevive-07f78c36.local:8765/?key=0123456789abcdef"
+        val html = FrameWeb.render(FrameWeb.State(mapOf("bookmark" to link), emptySet()))
+        val row = html.substring(html.indexOf("class=\"address-row\""), html.indexOf("HTTPS pairing"))
+        assertTrue(row.indexOf("class=\"bookmark\"") < row.indexOf("<svg class=\"qr\"")); assertTrue(row.contains("aria-label=\"QR code for the controls address\""))
+        assertFalse("the link is drawn as modules, not repeated as text inside the picture", row.substringAfter("<svg").contains("key=0123"))
+        assertFalse(FrameWeb.render(FrameWeb.State(emptyMap(), emptySet())).contains("<svg class=\"qr\""))
+    }
+
+    @Test fun thePairingHelpExplainsHowToTrustTheFrameOnAnAndroidPhone() {
+        val html = FrameWeb.render(FrameWeb.State(mapOf("bookmark" to "https://framerevive-07f78c36.local:8765/?key=abc"), emptySet()))
+        val help = html.substring(html.indexOf("HTTPS pairing"), html.indexOf("</details>", html.indexOf("HTTPS pairing")))
+        assertTrue(help.contains("Trusting the frame on an Android phone")); assertTrue(help.contains("Proceed to")); assertTrue(help.contains("CA certificate")); assertTrue(help.contains("User credentials"))
+        assertTrue("the download link carries the key", help.contains("href=\"https://framerevive-07f78c36.local:8765/?key=abc&amp;cert=1\""))
+        assertTrue("it tells the reader to compare the fingerprint before trusting", help.contains("fingerprint matches"))
+    }
 }
+

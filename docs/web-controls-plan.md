@@ -7,8 +7,8 @@ decision on five tabs.
 save; one Refresh albums button; the favorites album size check; the JSON interface (`/api/state`,
 `/api/settings/<section>`, `/api/action/<name>`, `/api/diagnostics`); every live part of the page drawn by the page
 script from the typed state; auto-save for switches, menus and sliders with a Save bar for typed fields; the
-Fine tuning fold and two renamed settings. Not built: the Home layout fit (step 3), a one-line health notice on
-every tab and a check on a real phone (step 5). The page no longer works without script: only the Home tab
+Fine tuning fold and two renamed settings. The Home layout fit (step 3: picture and buttons above the fold at 360 px, checked in a 360 px frame in headless Chrome) and a QR code
+beside the controls address. Not built: a one-line health notice on every tab and a check on a real phone (step 5). The page no longer works without script: only the Home tab
 was ever visible without it, and its live parts are now drawn by the script too.
 
 ## What is wrong today
