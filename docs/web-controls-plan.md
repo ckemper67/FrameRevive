@@ -1,7 +1,15 @@
 # Controls page: a rethink
 
 Written 2026-11-26, revised 2026-11-29 for the favorites and saved-collage work built since, and for the
-decision on five tabs. A proposal for review. Nothing has been changed yet.
+decision on five tabs.
+
+**Status (2026-11-29, branch `controls-tabs`).** Built: the five tabs and their addresses; the section-aware
+save; one Refresh albums button; the favorites album size check; the JSON interface (`/api/state`,
+`/api/settings/<section>`, `/api/action/<name>`, `/api/diagnostics`); every live part of the page drawn by the page
+script from the typed state; auto-save for switches, menus and sliders with a Save bar for typed fields; the
+Fine tuning fold and two renamed settings. Not built: the Home layout fit (step 3), a one-line health notice on
+every tab and a check on a real phone (step 5). The page no longer works without script: only the Home tab
+was ever visible without it, and its live parts are now drawn by the script too.
 
 ## What is wrong today
 

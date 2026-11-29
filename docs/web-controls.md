@@ -6,6 +6,8 @@
 - **Albums**: connect a shared album link that opens without signing in; the Favorites album, stars not yet in Google, saved collages and the favorites backup.
 - **Advanced**: connection/activity details, copy diagnostics, upload and verify an APK, your private bookmark and HTTPS pairing help, recovery steps, and GitHub repository/releases links.
 
+Saving: switches, menus and sliders save the moment you change them, and the page says "Saved." If the frame refuses a value it says why and puts the control back. Typed fields (seconds, brightness, sleep times, the memory window, photos between collages) wait for **Save settings**, which appears at the bottom of the page when one of them differs from what is saved. A switch is always saved together with the rest of its group as it was last saved, so a number you are still typing is never saved by accident.
+
 Old addresses ending in `#everyday`, `#setup` and `#debug` open Home, Albums and Advanced; `#favorites` opens the Favorites section of Albums.
 
 Tabs work on phones and with a keyboard. Background status updates preserve unsaved display fields. Copy diagnostics excludes private links, album titles, credentials, and raw error messages. The controls bookmark still contains a private access key; keep it private.
