@@ -397,7 +397,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0,-2,1f))
             controls.addView(addressPanel)
             remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) },
-                api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, { f ->
+                api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { controlsState().text["diagnostics"].orEmpty() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
                 }).let { it.status to it.json } })
         } catch (_: Exception) { status.append("\nPhone management could not start.") }
@@ -1417,7 +1417,7 @@ class MainActivity : Activity() {
             album = FrameApi.Album(title = title, photoCount = photos.size, pending = priorityIds.size, lastSuccessfulSync = ms("lastSuccessfulSync"), lastSyncAttempt = ms("lastSyncAttempt"),
                 lastCountCheck = ms("lastCountCheck"), observedCount = prefs.getInt("observedCount", -1).takeIf { it >= 0 }, lastSyncError = note("lastSyncError"),
                 lastCountError = note("lastCountError"), lastPhotoError = note("lastPhotoError"), lastPhotoErrorAt = ms("lastPhotoErrorAt")),
-            now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true,
+            now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true, starred = slide?.photos?.any { favorites.isFavorite(it.id) } == true,
                 caption = slide?.let { FrameCaption.groupedDates(it.photos).replace("\n", ", ") }.orEmpty(),
                 slideFavorite = slide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
                 playbackPaused = playbackPaused, photoLoading = photoLoading, photoTiles = FrameApi.tiles(photoTiles())),
@@ -1448,10 +1448,10 @@ class MainActivity : Activity() {
             device = FrameApi.Device(hardwareSleep = FramePower.hasScreenControl(this), deviceOwner = updater.isDeviceOwner(), lastGesture = note("lastGesture"),
                 lastGestureAt = ms("lastGestureAt"), lastPowerEvent = note("lastPowerEvent"), nextWAKE = if (prefs.contains("nextWAKE")) ms("nextWAKE") else null),
             update = FrameApi.Update(status = updater.status, installAllowed = updater.installAllowed(), staged = updater.hasStaged(), updateResult = note("updateResult")),
-            previewNote = note("previewNote"), diagnostics = controlsState().text["diagnostics"].orEmpty())
+            previewNote = note("previewNote"))
     }
 
-    private fun remotePage(): String = FrameWeb.render(controlsState())
+    private fun remotePage(): String = FrameWeb.render(controlsState(), FrameApi.stateJson(apiSnapshot()))
 
     private fun controlsState(): FrameWeb.State {
         val preloadEntries=preloader.snapshot()

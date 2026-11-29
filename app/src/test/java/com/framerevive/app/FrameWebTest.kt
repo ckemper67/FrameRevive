@@ -160,28 +160,6 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         val fav = FrameWeb.render(FrameWeb.State(mapOf("starButton" to "favorite"), emptySet()))
         assertTrue(fav.contains("<option value=\"favorite\" selected>")); assertFalse(fav.contains("<option value=\"pause\" selected>"))
     }
-    @Test fun theFavoriteButtonReflectsWhetherThePhotoOnScreenIsStarred() {
-        val off = FrameWeb.render(FrameWeb.State(mapOf("favoriteSummary" to "No favorites yet."), emptySet()))
-        assertTrue(off.contains("&#9734;</span> Favorite</button>")); assertTrue(off.contains("value=\"favorite\""))
-        assertTrue(off.contains("No favorites yet."))
-        val on = FrameWeb.render(FrameWeb.State(mapOf("favoriteSummary" to "3 favorites."), setOf("slideFavorite")))
-        assertTrue(on.contains("&#9733;</span> Unfavorite</button>")); assertFalse(on.contains("&#9734;</span> Favorite</button>"))
-    }
-    @Test fun theEverydayPageShowsTheCurrentPictureAndItsCaptionEscaped() {
-        val page=FrameWeb.render(FrameWeb.State(mapOf("shownStamp" to "1700","nowShowing" to "<b>March 4, 2021</b>"),emptySet()))
-        assertTrue(page.contains("id=\"nowShowing\" data-shown=\"1700\"")); assertTrue(page.contains("<img alt=\"The photo on the frame now\""))
-        assertTrue(page.contains("Now showing: &lt;b&gt;March 4, 2021&lt;/b&gt;")); assertFalse(page.contains("<b>March 4"))
-        assertTrue("the image is fetched with the key from the page address",page.contains("image:'current'"))
-        assertFalse(FrameWeb.render(FrameWeb.State(emptyMap(),emptySet())).contains("Now showing:"))
-    }
-    @Test fun thePictureControlsSitUnderThePictureInOneRowLikeAMediaPlayer() {
-        val page=FrameWeb.render(FrameWeb.State(emptyMap(),emptySet()))
-        val picture=page.indexOf("id=\"nowShowing\"")
-        val order=listOf("value=\"previous\"","value=\"pause\"","value=\"next\"","value=\"favorite\"").map { page.indexOf(it,picture) }
-        assertTrue(order.all { it > picture }); assertEquals(order.sorted(),order)
-        assertTrue("one form holds the row",!page.substring(order.first(),order.last()).contains("</form>"))
-        assertTrue(FrameWeb.render(FrameWeb.State(emptyMap(),setOf("paused"))).contains("value=\"resume\""))
-    }
     @Test fun theFavoritesSettingOffersEveryShareAndKeepsTheChoice() {
         val page=FrameWeb.render(FrameWeb.State(mapOf("favoriteShare" to "lots"),emptySet()))
         for (id in FavoriteShare.entries.map { it.id }) assertTrue(id,page.contains("<option value=\"$id\""))
@@ -199,16 +177,21 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertTrue("its space is reserved before the picture arrives",page.contains("height:clamp(200px,42vw,420px)"))
         assertTrue("the new picture is fetched first and swapped in when ready",page.contains("URL.createObjectURL(b)"))
     }
-    @Test fun theFavoritesCardReportsWhatWasShown() {
-        val page=FrameWeb.render(FrameWeb.State(mapOf("favoriteLog" to "Favorites shown: 3 today <x>"),emptySet()))
-        assertTrue(page.contains("id=\"favoriteLog\"")); assertTrue(page.contains("Favorites shown: 3 today &lt;x&gt;"))
+    @Test fun theHomePageReservesThePictureAndEmbedsTheStateTheScriptDrawsFrom() {
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()), "{\"ok\":true}")
+        assertTrue(html.contains("<script type=\"application/json\" id=\"frameState\">{\"ok\":true}</script>"))
+        assertTrue(html.contains("id=\"nowShowing\"")); assertTrue(html.contains("<img alt=\"The photo on the frame now\""))
+        assertTrue("the image is fetched with the key from the page address", html.contains("image:'current'"))
+        assertTrue("its space is reserved before the picture arrives", html.contains("height:clamp(200px,42vw,420px)"))
+        val markup = html.substringBefore("<script type=\"application/json\"")
+        assertFalse("the server no longer words the live parts", markup.contains("Working normally") || markup.contains("Now showing:") || markup.contains("Playback:"))
     }
     @Test fun clickingThePictureOpensTheTileUnderThePointerInGooglePhotosOnly() {
-        val page=FrameWeb.render(FrameWeb.State(mapOf("photoTiles" to "0.0,0.0,1.0,1.0,https://photos.google.com/share/a/photo/p?key=k&x=\"<b>"),emptySet()))
-        assertTrue(page.contains("data-tiles=\"0.0,0.0,1.0,1.0,https://photos.google.com/share/a/photo/p?key=k&amp;x=&quot;&lt;b&gt;\""))
-        assertTrue(page.contains("function openTile("))
-        assertTrue("only Google Photos addresses are opened",page.contains("url.startsWith('https://photos.google.com/')"))
-        assertTrue("without opener access",page.contains("window.open(url,'_blank','noopener')"))
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()))
+        assertTrue(html.contains("function openTile("))
+        assertTrue("the tiles come from the state", html.contains("frameState.now.photoTiles"))
+        assertTrue("only Google Photos addresses are opened", html.contains("t.url.startsWith('https://photos.google.com/')"))
+        assertTrue("without opener access", html.contains("window.open(t.url,'_blank','noopener')"))
     }
     @Test fun theFavoritesBackupIsEscapedAndCanBeRestored() {
         val hostile = "<script>x</script>\t1\tframe\t0"
@@ -269,7 +252,7 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
     }
 
     @Test fun favoritesAreSplitByWhatTheyDoNotWhereTheyWereBuilt() {
-        assertTrue(panel("home").contains("value=\"favorite\"")); assertTrue(panel("home").contains("id=\"favoriteSummary\""))
+        assertTrue(FrameWeb.viewScript.contains("value=\"favorite\"")); assertTrue(panel("home").contains("id=\"favoriteSummary\""))
         assertTrue(panel("playlist").contains("name=\"favoriteShare\""))
         assertTrue(panel("display").contains("name=\"starButton\""))
         val albums = panel("albums")
@@ -293,12 +276,6 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertTrue(panel("home").contains("id=\"nowAlbum\""))
     }
 
-    @Test fun theHealthLinkPointsAtTheTabsThatExist() {
-        val needsSetup = FrameWeb.render(FrameWeb.State(emptyMap(),setOf("needsSetup")))
-        assertTrue(needsSetup.contains("href='#albums'")); assertFalse(needsSetup.contains("href='#setup'"))
-        val broken = FrameWeb.render(FrameWeb.State(mapOf("syncError" to "boom"),emptySet()))
-        assertTrue(broken.contains("href='#advanced'")); assertFalse(broken.contains("href='#debug'"))
-    }
 
     @Test fun everyIdOnThePageIsUniqueSoLiveRefreshFindsOneBlock() {
         val ids = Regex("\\sid=\"([A-Za-z0-9_-]+)\"").findAll(page).map { it.groupValues[1] }.toList()
