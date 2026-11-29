@@ -396,7 +396,10 @@ class MainActivity : Activity() {
                 textSize = 13f; setPadding(20,0,0,0); setTextColor(Color.LTGRAY)
             }, LinearLayout.LayoutParams(0,-2,1f))
             controls.addView(addressPanel)
-            remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) })
+            remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) },
+                api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, { f ->
+                    try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
+                }).let { it.status to it.json } })
         } catch (_: Exception) { status.append("\nPhone management could not start.") }
         FramePower.schedule(this)
         // The catalog on disk is already loaded: wait out what is left of the hour since the last good read instead of reading the
@@ -1392,7 +1395,65 @@ class MainActivity : Activity() {
         return AlbumCard.html(AlbumStats.compute(photos, LocalDate.now(), playHistory, System.currentTimeMillis(), settings, seasonal))
     }
 
-    private fun remotePage(): String {
+    /** The state for the JSON interface: values and ids, never worded text. The page words them. */
+    private fun apiSnapshot(): FrameApi.Snapshot {
+        fun ms(key: String): Long? = prefs.getLong(key, 0).takeIf { it != 0L }
+        fun note(key: String): String? = prefs.getString(key, null)?.takeIf { it.isNotBlank() }
+        val preloadEntries = preloader.snapshot()
+        val share = favoriteShare()
+        val count = favorites.count
+        val slots = PlaybackEngine.slotsPerDay(prefs.getInt("seconds", 30), awakeHours())
+        val perDay = if (share.percent > 0 && count > 0) (slots * share.percent / 100.0).coerceAtMost(count.toDouble()).takeIf { it > 0.0 } else null
+        val today = LocalDate.now().toEpochDay()
+        val deck = PhotoDeck.stats(photos, playHistory)
+        val slide = lastSlide
+        val zone = java.time.ZoneId.systemDefault()
+        val preloadOn = prefs.getBoolean("preload", true)
+        return FrameApi.Snapshot(
+            version = FrameWeb.VERSION, timeMs = System.currentTimeMillis(), zoneId = zone.id, zoneOffsetSeconds = java.time.ZonedDateTime.now(zone).offset.totalSeconds,
+            health = FrameApi.Health(needsSetup = photos.isEmpty(), legacySession = photos.isNotEmpty() && sharedLink.isBlank(), shared = sharedLink.isNotBlank(),
+                syncing = syncing.get(), busy = albumSwitching || syncing.get() || preloadEntries.any { it.status == PhotoPreloader.Status.QUEUED || it.status == PhotoPreloader.Status.LOADING },
+                setupMessage = setupMessage.takeIf { it.isNotBlank() }),
+            album = FrameApi.Album(title = title, photoCount = photos.size, pending = priorityIds.size, lastSuccessfulSync = ms("lastSuccessfulSync"), lastSyncAttempt = ms("lastSyncAttempt"),
+                lastCountCheck = ms("lastCountCheck"), observedCount = prefs.getInt("observedCount", -1).takeIf { it >= 0 }, lastSyncError = note("lastSyncError"),
+                lastCountError = note("lastCountError"), lastPhotoError = note("lastPhotoError"), lastPhotoErrorAt = ms("lastPhotoErrorAt")),
+            now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true,
+                caption = slide?.let { FrameCaption.groupedDates(it.photos).replace("\n", ", ") }.orEmpty(),
+                slideFavorite = slide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
+                playbackPaused = playbackPaused, photoLoading = photoLoading, photoTiles = FrameApi.tiles(photoTiles())),
+            favorites = FrameApi.Favorites(count = count, fromGoogle = favorites.fromGoogle, percent = share.percent, perDay = perDay,
+                returnDays = perDay?.let { count / it }, shownToday = favoriteLog.on(today), shownLast7 = favoriteLog.lastDays(today, 7), shownTotal = favoriteLog.total(),
+                countingSinceEpochDay = favoriteLog.firstDay(), distinctShown = favorites.ids.count { (playHistory[it]?.plays ?: 0) > 0 },
+                frameStarCount = favorites.frameStars().size, starsNotInGoogle = starsNotInGoogle().second.lines().count { it.isNotBlank() },
+                album = if (favoriteAlbumLink.isBlank()) null else FrameApi.FavoriteAlbum(favoriteAlbumTitle = favoriteAlbumTitle, photos = favoriteAlbum.size, live = lastMerge.live,
+                    vetoedHere = favoriteAlbum.count { it.id in favorites.vetoed }, hidden = lastMerge.hidden, favoriteAlbumNote = favoriteAlbumNote.takeIf { it.isNotBlank() },
+                    lastFavoriteSync = ms("lastFavoriteSync"), lastFavoriteCountCheck = ms("lastFavoriteCountCheck"))),
+            settings = FrameApi.Settings(seconds = prefs.getInt("seconds", 30), brightness = prefs.getInt("brightness", 55), ambient = prefs.getBoolean("ambient", true),
+                crop = prefs.getBoolean("crop", true), blurBackground = prefs.getBoolean("blurBackground", true), gentleTransitions = prefs.getBoolean("gentleTransitions", true),
+                date = prefs.getBoolean("date", true), dateStyle = prefs.getString("dateStyle", DATE_ON_PICTURE).orEmpty(), pairs = prefs.getBoolean("pairs", true),
+                schedule = prefs.getBoolean("schedule", false), sleepStart = prefs.getString("sleepStart", "22:00").orEmpty(), sleepEnd = prefs.getString("sleepEnd", "07:00").orEmpty(),
+                gestures = prefs.getBoolean("gestures", true), starButton = prefs.getString("starButton", "pause").orEmpty(),
+                holidayTheme = prefs.getString("holidayTheme", "off").orEmpty(), holidayActive = HolidayTheme.resolve(prefs.getString("holidayTheme", "off").orEmpty(), LocalDate.now()),
+                recentPercent = prefs.getInt("recentPercent", 50), memoryDays = prefs.getInt("memoryDays", 14), recencyBias = Recency.of(prefs.getString("recencyBias", null)).id,
+                skipBlurry = sharpness().id, favoriteShare = share.id, collages = prefs.getBoolean("collages", true), collageEvery = prefs.getInt("collageEvery", 20),
+                collageThemes = CollageThemes.all.associate { "collageTheme_${it.id}" to (it.id in enabledThemes()) }, preload = preloadOn),
+            deck = FrameApi.Deck(total = deck.total, shown = deck.shown, percentShown = deck.percentShown, unseen = deck.unseen, deckMs = deckMs),
+            preload = FrameApi.Preload(state = if (!preloadOn) "disabled" else if (sleeping || !active) "inactive" else "active",
+                entries = preloadEntries.map { FrameApi.PreloadEntry(takenMs = it.item.takenMs + it.item.offsetMs, status = it.status.name.lowercase()) }),
+            collages = FrameApi.Collages(singles = collageCadence.singles,
+                onScreen = if (slide?.collage == true) slide.photos.size else 0, lastCollageTheme = if (slide?.collage == true) chooser.lastCollageTheme else null,
+                dates = if (slide?.collage == true) slide.photos.map { it.date().toString() }.distinct() else emptyList(),
+                collagesChosen = chooser.collagesChosen, collageSkips = chooser.collageSkips, themeFallbacks = chooser.themeFallbacks),
+            pairs = FrameApi.Pairs(orientation = if (frameOrientation() == FrameOrientation.PORTRAIT) "portrait" else "landscape", maxCropPercent = (PairSelection.MAX_CROP * 100).toInt()),
+            device = FrameApi.Device(hardwareSleep = FramePower.hasScreenControl(this), deviceOwner = updater.isDeviceOwner(), lastGesture = note("lastGesture"),
+                lastGestureAt = ms("lastGestureAt"), lastPowerEvent = note("lastPowerEvent"), nextWAKE = if (prefs.contains("nextWAKE")) ms("nextWAKE") else null),
+            update = FrameApi.Update(status = updater.status, installAllowed = updater.installAllowed(), staged = updater.hasStaged(), updateResult = note("updateResult")),
+            previewNote = note("previewNote"), diagnostics = controlsState().text["diagnostics"].orEmpty())
+    }
+
+    private fun remotePage(): String = FrameWeb.render(controlsState())
+
+    private fun controlsState(): FrameWeb.State {
         val preloadEntries=preloader.snapshot()
         val preloadSummary=if(!prefs.getBoolean("preload",true)) "Disabled" else if(sleeping || !active) "Waiting while frame is inactive" else "Ready: ${preloadEntries.count { it.status == PhotoPreloader.Status.READY }} · Loading: ${preloadEntries.count { it.status == PhotoPreloader.Status.LOADING }} · Queued: ${preloadEntries.count { it.status == PhotoPreloader.Status.QUEUED }} · Failed: ${preloadEntries.count { it.status == PhotoPreloader.Status.FAILED }}"
         val preloadDetails=preloadEntries.mapIndexed { i,e -> "${i+1}. ${java.time.Instant.ofEpochMilli(e.item.takenMs+e.item.offsetMs).atZone(java.time.ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS"))} — ${e.status.name.lowercase().replaceFirstChar { it.uppercase() }}" }.joinToString("\n")
@@ -1490,11 +1551,11 @@ class MainActivity : Activity() {
                 "Private links and credentials omitted."
             ).joinToString("\n")
         )
-        return FrameWeb.render(FrameWeb.State(text, flags, updateHtml=updater.panel(), recoveryHtml=RecoveryGuide.html(),
-            albumHtml=runCatching { albumCardHtml() }.getOrDefault("")))
+        return FrameWeb.State(text, flags, updateHtml=updater.panel(), recoveryHtml=RecoveryGuide.html(),
+            albumHtml=runCatching { albumCardHtml() }.getOrDefault(""))
     }
 
-    private fun applyRemote(fields: Map<String, String>): String {
+    private fun applyRemote(fields: Map<String, String>, throwFailures: Boolean = false): String {
         return try {
             when (fields["action"]) {
                 "allowInstalls" -> { handler.post { try { updater.allowInstalls() } catch (_: Exception) { updater.reportFailure() } }; "Opening Android's install permission setting on the frame. Approve there, then return to FrameRevive." }
@@ -1628,7 +1689,7 @@ class MainActivity : Activity() {
                 "refresh" -> { handler.post { sync(); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }
                 else -> "Unknown action."
             }
-        } catch (_: Exception) { "Could not save. Use valid times, 10–300 seconds, 1–2000 recent photos, a 0–60 day memory window, and a 0–100 mix." }
+        } catch (e: Exception) { if (throwFailures) throw e; "Could not save. Use valid times, 10–300 seconds, 1–2000 recent photos, a 0–60 day memory window, and a 0–100 mix." }
     }
     override fun onDestroy() { image.release(); closed = true; localName?.close(); remote?.close(); handler.removeCallbacksAndMessages(null); preloader.close(); images.shutdownNow(); network.shutdownNow(); super.onDestroy() }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {

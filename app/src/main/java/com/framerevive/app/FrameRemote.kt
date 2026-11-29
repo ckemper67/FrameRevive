@@ -18,6 +18,8 @@ class FrameRemote(private val token: String, private val page: () -> String,
                   private val upload: ((java.io.InputStream, Int) -> String)? = null,
                   private val image: () -> ByteArray? = { null },
                   private val saved: (String) -> ByteArray? = { null },
+                  /** The JSON interface (see [FrameApi]): method, the path after "/api/" and the form fields, to a status and a JSON body. */
+                  private val api: ((String, String, Map<String, String>) -> Pair<Int, String>)? = null,
                   private val headerTimeoutMs: Long = 5000, private val bodyTimeoutMs: Long = 120_000) : AutoCloseable {
     private val worker = Executors.newSingleThreadExecutor()
     private val requests = ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS, SynchronousQueue())
@@ -88,6 +90,26 @@ class FrameRemote(private val token: String, private val page: () -> String,
         if (headers["sec-fetch-site"] == "cross-site") { reply(socket, 403, "Open your saved management link directly."); return }
         val origin = headers["origin"]
         if (origin != null && origin != "https://${headers["host"]}") { reply(socket, 403, "Invalid request origin."); return }
+        val path = target.substringBefore('?')
+        if (path.startsWith("/api/")) {
+            if (api == null || (request[0] != "GET" && request[0] != "POST")) { replyJson(socket, if (api == null) 404 else 405, "{\"ok\":false,\"message\":\"Not available.\"}"); return }
+            val length = headers["content-length"]?.toIntOrNull() ?: 0
+            if (length !in 0..100_000) { replyJson(socket, 400, "{\"ok\":false,\"message\":\"The request is too large.\"}"); return }
+            deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(bodyTimeoutMs)
+            val apiTimer = deadlines.schedule({ socket.close() }, bodyTimeoutMs, TimeUnit.MILLISECONDS)
+            finishHeaders()
+            try {
+                val fields = if (length == 0) emptyMap() else {
+                    val bytes = ByteArray(length)
+                    var read = 0
+                    while (read < length) { val n = input.read(bytes, read, length - read); if (n < 0) error("Incomplete form"); read += n }
+                    parseForm(bytes)
+                }
+                val (status, json) = synchronized(callbacks) { checkTime(); api.invoke(request[0], path.removePrefix("/api/"), fields) }
+                replyJson(socket, status, json)
+            } finally { apiTimer.cancel(false) }
+            return
+        }
         if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("image=current")) {
             val bytes = image()
             if (bytes == null) reply(socket, 404, "No photo is on screen yet.") else replyJpeg(socket, bytes)
@@ -120,12 +142,19 @@ class FrameRemote(private val token: String, private val page: () -> String,
         val bytes = ByteArray(length)
         var read = 0
         while (read < length) { val n = input.read(bytes, read, length - read); if (n < 0) error("Incomplete form"); read += n }
-        val fields = String(bytes, Charsets.UTF_8).split('&').associate { entry ->
-            URLDecoder.decode(entry.substringBefore('='), "UTF-8") to URLDecoder.decode(entry.substringAfter('=', ""), "UTF-8")
-        }
+        val fields = parseForm(bytes)
         val result = synchronized(callbacks) { checkTime(); apply(fields) }
         reply(socket, 200, "<!doctype html><meta name='viewport' content='width=device-width'><p>${escape(result)}</p><p><a href='?key=$token'>Back to frame settings</a></p>")
         } finally { bodyTimer.cancel(false) }
+    }
+    private fun parseForm(bytes: ByteArray): Map<String, String> = String(bytes, Charsets.UTF_8).split('&').filter { it.isNotEmpty() }.associate { entry ->
+        URLDecoder.decode(entry.substringBefore('='), "UTF-8") to URLDecoder.decode(entry.substringAfter('=', ""), "UTF-8")
+    }
+    private fun replyJson(socket: Socket, code: Int, json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 $code Response\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
+        socket.shutdownOutput()
     }
     private fun replyJpeg(socket: Socket, bytes: ByteArray, download: Boolean = false, name: String = "") {
         val header = "HTTP/1.1 200 Response\r\nContent-Type: image/jpeg\r\n${if (download && name.all { it.isLetterOrDigit() || it in "-._" }) "Content-Disposition: attachment; filename=\"$name\"\r\n" else ""}Content-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
