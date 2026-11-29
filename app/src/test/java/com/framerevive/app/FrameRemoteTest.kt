@@ -11,7 +11,7 @@ class FrameRemoteTest {
     @Test fun binaryUploadIsAuthenticatedAndPreservesBytes() {
         val data = byteArrayOf(0, 1, 38, 61, -1, 0, 13, 10)
         val uploaded = AtomicReference<ByteArray>()
-        FrameRemote("upload-key", { "page" }, { "unused" }, ManagementTlsFixture.listener(),
+        FrameRemote("upload-key", { "page" }, ManagementTlsFixture.listener(),
             upload = { input, length -> uploaded.set(input.readNBytes(length)); "verified" }).use { server ->
             // The callback reads exactly the declared bytes, never until HTTP connection EOF.
             fun send(key: String, length: Int = data.size): String = ManagementTlsFixture.connect(server.port).use { socket ->
@@ -42,7 +42,7 @@ class FrameRemoteTest {
     }
     @Test fun theCurrentPictureNeedsTheKeyAndSaysWhenThereIsNone() {
         var current: ByteArray? = "JPEGBYTES".toByteArray()
-        FrameRemote("img-key",{"page"},{"saved"},ManagementTlsFixture.listener(),image={ current }).use { s ->
+        FrameRemote("img-key",{"page"},ManagementTlsFixture.listener(),image={ current }).use { s ->
             assertEquals(403,request(s,"/?image=current").first)
             assertEquals(403,request(s,"/?key=wrong&image=current").first)
             val ok=request(s,"/?key=img-key&image=current&shown=1")
@@ -53,7 +53,7 @@ class FrameRemoteTest {
         }
     }
     @Test fun theCurrentPictureIsServedAsAnImageNotAPage() {
-        FrameRemote("img-key",{"page"},{"saved"},ManagementTlsFixture.listener(),image={ byteArrayOf(1,2,3) }).use { s ->
+        FrameRemote("img-key",{"page"},ManagementTlsFixture.listener(),image={ byteArrayOf(1,2,3) }).use { s ->
             val raw=ManagementTlsFixture.connect(s.port).use { socket ->
                 socket.soTimeout=3000
                 socket.getOutputStream().apply { write("GET /?key=img-key&image=current HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
@@ -63,34 +63,29 @@ class FrameRemoteTest {
             assertTrue(text.contains("Content-Type: image/jpeg")); assertTrue(text.contains("X-Content-Type-Options: nosniff"))
         }
     }
+    private val okApi: (String, String, Map<String, String>) -> Pair<Int, String> = { _, _, _ -> 200 to "{}" }
     @Test fun privateKeyRequiredAndCrossOriginWritesRejected() {
-        val applied=AtomicReference<Map<String,String>>()
-        FrameRemote("private-fixture-key",{"setup"},{fields->applied.set(fields);"saved"},ManagementTlsFixture.listener()).use { s ->
+        val calls=java.util.concurrent.atomic.AtomicInteger()
+        FrameRemote("private-fixture-key",{"setup"},ManagementTlsFixture.listener(),api={_,_,_->calls.incrementAndGet();200 to "{}"}).use { s ->
             assertEquals(403,request(s,"/").first)
             assertEquals(200,request(s,"/?key=private-fixture-key").first)
-            assertEquals(403,request(s,"/?key=private-fixture-key","action=save","http://evil.example").first)
-            assertNull(applied.get())
-        }
-    }
-    @Test fun acceptsExportLargerThanOldFormLimitAndEscapesResult() {
-        val applied=AtomicReference<Map<String,String>>()
-        FrameRemote("fixture-key",{"setup"},{fields->applied.set(fields);"<unsafe>"},ManagementTlsFixture.listener()).use { s ->
-            val session="fixture="+"x".repeat(15000)
-            val result=request(s,"/?key=fixture-key","action=importSession&session="+URLEncoder.encode(session,"UTF-8"))
-            assertEquals(200,result.first)
-            assertEquals(session,applied.get()["session"])
-            assertTrue(result.second.contains("&lt;unsafe&gt;"))
-            assertFalse(result.second.contains("<unsafe>"))
+            assertEquals(403,request(s,"/api/action/next?key=private-fixture-key","action=save","http://evil.example").first)
+            assertEquals(0,calls.get())
         }
     }
     @Test fun httpsOriginIsAcceptedAndHttpOriginRejected() {
-        FrameRemote("key",{"page"},{"saved"},ManagementTlsFixture.listener()).use { s ->
-            assertEquals(200, request(s,"/?key=key","action=save","https://127.0.0.1:${s.port}").first)
-            assertEquals(403, request(s,"/?key=key","action=save","http://127.0.0.1:${s.port}").first)
+        FrameRemote("key",{"page"},ManagementTlsFixture.listener(),api=okApi).use { s ->
+            assertEquals(200, request(s,"/api/action/next?key=key","x=1","https://127.0.0.1:${s.port}").first)
+            assertEquals(403, request(s,"/api/action/next?key=key","x=1","http://127.0.0.1:${s.port}").first)
+        }
+    }
+    @Test fun aPostThatIsNeitherTheApiNorAnApkUploadIsNotFound() {
+        FrameRemote("key",{"page"},ManagementTlsFixture.listener(),api=okApi).use { s ->
+            assertEquals(404, request(s,"/?key=key","action=save").first)
         }
     }
     @Test fun plaintextAndWrongServerIdentityAreRejected() {
-        FrameRemote("key",{"private-page"},{"saved"},ManagementTlsFixture.listener()).use { s ->
+        FrameRemote("key",{"private-page"},ManagementTlsFixture.listener()).use { s ->
             Socket("127.0.0.1",s.port).use { socket ->
                 socket.soTimeout=2000
                 socket.getOutputStream().write("GET /?key=key HTTP/1.1\r\n\r\n".toByteArray())
@@ -102,7 +97,7 @@ class FrameRemoteTest {
         }
     }
     @Test fun slowHeadersCannotBlockAnotherOwnerAndHaveAbsoluteDeadline() {
-        FrameRemote("key",{"page"},{"saved"},ManagementTlsFixture.listener(),headerTimeoutMs=1000).use { s ->
+        FrameRemote("key",{"page"},ManagementTlsFixture.listener(),headerTimeoutMs=1000).use { s ->
             ManagementTlsFixture.connect(s.port).use { slow ->
                 slow.getOutputStream().write("GET /?key=key HTTP/1.1\r\nX-Slow: ".toByteArray())
                 val stopped=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -117,9 +112,9 @@ class FrameRemoteTest {
     }
     @Test fun slowBodiesExpireWithoutApplyingAndServerRecovers() {
         val applied=java.util.concurrent.atomic.AtomicBoolean(false)
-        FrameRemote("key",{"page"},{applied.set(true);"saved"},ManagementTlsFixture.listener(),bodyTimeoutMs=350).use { s ->
+        FrameRemote("key",{"page"},ManagementTlsFixture.listener(),bodyTimeoutMs=350,api={_,_,_->applied.set(true);200 to "{}"}).use { s ->
             ManagementTlsFixture.connect(s.port).use { slow ->
-                slow.getOutputStream().write("POST /?key=key HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\na".toByteArray())
+                slow.getOutputStream().write("POST /api/action/next?key=key HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\na".toByteArray())
                 val writer=Thread { repeat(20) { if(runCatching { slow.getOutputStream().write(65) }.isFailure) return@Thread; Thread.sleep(40) } }.apply { start() }
                 assertEquals(-1,runCatching { slow.getInputStream().read() }.getOrDefault(-1)); writer.join(1500)
                 assertFalse(applied.get()); assertEquals(200,request(s,"/?key=key").first)
@@ -127,7 +122,7 @@ class FrameRemoteTest {
         }
     }
     @Test fun incompleteHandshakesExpireAndShutdownClosesClients() {
-        val s=FrameRemote("key",{"page"},{"saved"},ManagementTlsFixture.listener(),headerTimeoutMs=400)
+        val s=FrameRemote("key",{"page"},ManagementTlsFixture.listener(),headerTimeoutMs=400)
         try {
             Socket("127.0.0.1",s.port).use { raw ->
                 raw.soTimeout=2000
@@ -159,7 +154,7 @@ class FrameRemoteTest {
 
     @Test fun theJsonInterfaceNeedsTheKeyAnswersInJsonAndIsNotThePage() {
         val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
-        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(),
+        FrameRemote("api-key", { "page" }, ManagementTlsFixture.listener(),
             api = { method, route, fields -> calls += "$method $route ${fields.toSortedMap()}"; 200 to "{\"ok\":true,\"message\":\"hi\"}" }).use { s ->
             assertTrue(rawRequest(s, "GET", "/api/state").startsWith("HTTP/1.1 403")); assertTrue(rawRequest(s, "GET", "/api/state?key=wrong").startsWith("HTTP/1.1 403"))
             assertTrue("nothing ran without the key", calls.isEmpty())
@@ -175,17 +170,17 @@ class FrameRemoteTest {
 
     @Test fun aCrossOriginApiWriteIsRejectedAndWithoutAnApiTheRouteIsAJson404() {
         val calls = java.util.concurrent.atomic.AtomicInteger()
-        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), api = { _, _, _ -> calls.incrementAndGet(); 200 to "{}" }).use { s ->
+        FrameRemote("api-key", { "page" }, ManagementTlsFixture.listener(), api = { _, _, _ -> calls.incrementAndGet(); 200 to "{}" }).use { s ->
             assertTrue(rawRequest(s, "POST", "/api/action/next?key=api-key", origin = "http://evil.example").startsWith("HTTP/1.1 403")); assertEquals(0, calls.get())
         }
-        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s ->
+        FrameRemote("api-key", { "page" }, ManagementTlsFixture.listener()).use { s ->
             val reply = rawRequest(s, "GET", "/api/state?key=api-key")
             assertTrue(reply.startsWith("HTTP/1.1 404")); assertTrue(reply.contains("application/json")); assertFalse(reply.contains("page"))
         }
     }
 
     @Test fun aMissingKeyAndAWrongKeyAreToldApart() {
-        FrameRemote("the-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s ->
+        FrameRemote("the-key", { "page" }, ManagementTlsFixture.listener()).use { s ->
             val none = request(s, "/")
             val wrong = request(s, "/?key=nope")
             val empty = request(s, "/?key=")
@@ -198,7 +193,7 @@ class FrameRemoteTest {
 
     @Test fun theCertificateIsAPublicDownloadForAPhoneButNeedsTheKey() {
         val der = byteArrayOf(0x30, 0x03, 0x02, 0x01, 0x05)
-        FrameRemote("cert-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), certificate = { der }).use { s ->
+        FrameRemote("cert-key", { "page" }, ManagementTlsFixture.listener(), certificate = { der }).use { s ->
             assertTrue(rawRequest(s, "GET", "/?cert=1").startsWith("HTTP/1.1 403")); assertTrue(rawRequest(s, "GET", "/?key=wrong&cert=1").startsWith("HTTP/1.1 403"))
             val ok = ManagementTlsFixture.connect(s.port).use { socket ->
                 socket.soTimeout = 3000
@@ -209,12 +204,12 @@ class FrameRemoteTest {
             assertTrue(text.startsWith("HTTP/1.1 200")); assertTrue(text.contains("Content-Type: application/x-x509-ca-cert")); assertTrue(text.contains("filename=\"framerevive-controls.crt\""))
             assertArrayEquals(der, ok.copyOfRange(ok.size - der.size, ok.size))
         }
-        FrameRemote("cert-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s -> assertTrue(rawRequest(s, "GET", "/?key=cert-key&cert=1").startsWith("HTTP/1.1 404")) }
+        FrameRemote("cert-key", { "page" }, ManagementTlsFixture.listener()).use { s -> assertTrue(rawRequest(s, "GET", "/?key=cert-key&cert=1").startsWith("HTTP/1.1 404")) }
     }
 
     @Test fun aRejectedRequestIsDescribedWithoutTheKeyOrAnyParameterValue() {
         val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
-        FrameRemote("the-secret-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
+        FrameRemote("the-secret-key", { "page" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
             request(s, "/"); request(s, "/?key=nope&tab=albums"); request(s, "/api/state?key=")
             request(s, "/?key=the-secret-key")
             assertEquals(3, seen.size)
@@ -227,13 +222,13 @@ class FrameRemoteTest {
 
     @Test fun aBrowsersIconRequestIsAnsweredWithoutTheKeyAndIsNotCountedAsRejected() {
         val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
-        FrameRemote("icon-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
+        FrameRemote("icon-key", { "page" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
             assertEquals("without an icon the answer is empty", 204, request(s, "/favicon.ico").first)
             assertTrue("nothing was recorded", seen.isEmpty())
             assertEquals("everything else still needs the key", 403, request(s, "/other").first); assertEquals(1, seen.size)
         }
         val small = byteArrayOf(1, 2, 3); val big = byteArrayOf(4, 5, 6, 7)
-        FrameRemote("icon-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), icon = { name -> if (name == "icon-512.png") big else small }).use { s ->
+        FrameRemote("icon-key", { "page" }, ManagementTlsFixture.listener(), icon = { name -> if (name == "icon-512.png") big else small }).use { s ->
             fun raw(path: String) = ManagementTlsFixture.connect(s.port).use { socket ->
                 socket.soTimeout = 3000
                 socket.getOutputStream().apply { write("GET $path HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
@@ -250,7 +245,7 @@ class FrameRemoteTest {
 
     @Test fun aPageLoadFromAnotherAppIsLetInButOtherCrossSiteRequestsAreNot() {
         val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
-        FrameRemote("scan-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), image = { byteArrayOf(1) }, onRejected = { seen += it }).use { s ->
+        FrameRemote("scan-key", { "page" }, ManagementTlsFixture.listener(), image = { byteArrayOf(1) }, onRejected = { seen += it }).use { s ->
             fun get(path: String, vararg h: String) = rawRequest(s, "GET", path, extra = listOf("Sec-Fetch-Site: cross-site") + h)
             val scan = get("/?key=scan-key", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document", "Sec-Fetch-User: ?1")
             assertTrue("a QR scanner's page load shows the page", scan.startsWith("HTTP/1.1 200")); assertTrue(scan.endsWith("page"))

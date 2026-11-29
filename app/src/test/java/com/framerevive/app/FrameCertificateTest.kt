@@ -37,7 +37,7 @@ class FrameCertificateTest {
         assertEquals(0x17,encoded[at-2].code and 0xff)        // ...preceded by the UTCTime tag
     }
     @Test fun browserMustTrustTheSpecificDeviceBeforeSendingHttp() {
-        FrameRemote("key",{"secret"},{"saved"},ManagementTlsFixture.listener()).use { s ->
+        FrameRemote("key",{"secret"},ManagementTlsFixture.listener()).use { s ->
             val socket=SSLContext.getDefault().socketFactory.createSocket("127.0.0.1",s.port) as SSLSocket
             socket.use { it.soTimeout=2000; assertThrows(SSLException::class.java) { it.startHandshake() } }
         }
