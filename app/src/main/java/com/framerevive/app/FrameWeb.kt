@@ -147,6 +147,12 @@ $script</script></body></html>""".trimIndent()
       for(const name of sectionFieldNames(spec,settings)){const v=name===changed?value:settings[name];
         if(spec.checkboxes.indexOf(name)>=0||spec.prefixes.some(p=>name.indexOf(p)===0)){if(v)body.set(name,'on');}else if(v!==undefined&&v!==null)body.set(name,String(v));}
       return body.toString();}
+    /** The API requests one button press makes. Save posts every section that has a control in the form, whole; any other button runs its action with the form's fields. */
+    function requestsFor(sections,action,pairs,controlNames){
+      if(action==='save'){const out=[];for(const k in sections){const sp=sections[k];const own=n=>sp.fields.indexOf(n)>=0||sp.prefixes.some(p=>n.indexOf(p)===0);
+        if(!controlNames.some(own))continue;const body=new URLSearchParams();for(const pair of pairs)if(own(pair[0]))body.append(pair[0],pair[1]);out.push({path:'settings/'+k,body:body.toString()});}return out;}
+      const body=new URLSearchParams();for(const pair of pairs)if(pair[0]!=='action')body.append(pair[0],pair[1]);return [{path:'action/'+action,body:body.toString()}];
+    }
     function typedDirty(settings,current){for(const k in current)if(String(settings[k])!==String(current[k]))return true;return false;}
     """.trimIndent()
 
@@ -247,13 +253,18 @@ $script</script></body></html>""".trimIndent()
     }
     window.addEventListener('online',()=>{failures=0;clearTimeout(timer);poll();});
     document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);poll();}});
-    async function send(body,button){
+    async function send(requests,button){
       if(sending)return;sending=true;busy(button,true);clearTimeout(timer);say('Sending…',true);
-      try{const response=await fetch(location.href,{method:'POST',body,cache:'no-store'});if(!response.ok)throw new Error('Request rejected');const reply=new DOMParser().parseFromString(await response.text(),'text/html');say(reply.querySelector('p')?.textContent||'Request received.');await updateStatus();clearTimeout(timer);timer=setTimeout(poll,1500);}
-      catch(error){say('Could not confirm the request. Check your connection before retrying.');failures+=1;clearTimeout(timer);timer=setTimeout(poll,retryDelay(failures));}
+      const key=encodeURIComponent(new URLSearchParams(location.search).get('key')||'');
+      try{let message='Request received.';
+        for(const r of requests){const response=await fetch('/api/'+r.path+'?key='+key,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:r.body,cache:'no-store'});
+          const reply=await response.json();if(!reply.ok){const refused=new Error(reply.message||'Request rejected');refused.refused=true;throw refused;}message=reply.message||message;}
+        say(message);await updateStatus();clearTimeout(timer);timer=setTimeout(poll,1500);}
+      catch(error){if(error&&error.refused)say(error.message);else{say('Could not confirm the request. Check your connection before retrying.');failures+=1;clearTimeout(timer);timer=setTimeout(poll,retryDelay(failures));}}
       finally{sending=false;busy(button,false);}
     }
-    document.addEventListener('submit',event=>{event.preventDefault();const button=event.submitter;if(!button)return;const body=new URLSearchParams(new FormData(event.target));body.set(button.name,button.value);send(body,button);});
+    document.addEventListener('submit',event=>{event.preventDefault();const button=event.submitter;if(!button)return;const form=event.target;
+      send(requestsFor(sections,button.value,Array.from(new FormData(form)),Array.from(form.elements||[]).map(el=>el.name).filter(Boolean)),button);});
     document.getElementById('apkUpload').addEventListener('click',async function(){
       if(sending)return;const file=document.getElementById('apkFile').files[0];if(!file||!file.name.toLowerCase().endsWith('.apk')||file.size<1||file.size>41943040){say('Choose a FrameRevive APK no larger than 40 MiB.');return;}
       sending=true;busy(this,true);clearTimeout(timer);say('Uploading APK… Keep this page open.',true);

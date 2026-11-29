@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,sectionOf,sectionFieldNames,autosaveBody,typedDirty,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -357,10 +357,10 @@ class FrameViewTest {
                   querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener:(t,f)=>{(handlers['doc:'+t]=handlers['doc:'+t]||[]).push(f);},createElement:()=>el('created'),body:{appendChild(){}}};
                 const window={getSelection:()=>null,open(){},addEventListener:(t,f)=>{(handlers['win:'+t]=handlers['win:'+t]||[]).push(f);},isSecureContext:false};
                 const navigator={onLine:true};
-                const posts=[];let postReply='<p>Done.</p>';let postOk=true;
-                const fetchStub=(u,o)=>{requests.push(String(u));if(o&&o.method==='POST'){posts.push({url:String(u),body:String(o.body)});if(fetchMode==='fail')return Promise.reject(new Error('offline'));return Promise.resolve({ok:postOk,text:async()=>postReply});}return fetchMode==='fail'?Promise.reject(new Error('offline')):Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"r"}':stateText)});};
+                const posts=[];let postReply='{"ok":true,"message":"Done."}';let postOk=true;
+                const fetchStub=(u,o)=>{requests.push(String(u));if(o&&o.method==='POST'){posts.push({url:String(u),body:String(o.body)});if(fetchMode==='fail')return Promise.reject(new Error('offline'));return Promise.resolve({ok:postOk,json:async()=>JSON.parse(postReply)});}return fetchMode==='fail'?Promise.reject(new Error('offline')):Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"r"}':stateText)});};
                 globalThis.FormData=class{constructor(f){return f.pairs||[];}};globalThis.DOMParser=class{parseFromString(t){const m=/<p>(.*?)<\/p>/.exec(t);return {querySelector:()=>m?{textContent:m[1]}:null};}};
-                const submit=(pairs,button)=>{for(const f of handlers['doc:submit']||[])f({preventDefault(){},submitter:button,target:{pairs}});};
+                const submit=(pairs,button)=>{for(const f of handlers['doc:submit']||[])f({preventDefault(){},submitter:button,target:{pairs,elements:pairs.map(p=>({name:p[0]}))}});};
                 const api=new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8')+';return {poll};')(
                   document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,(f,ms)=>{delays.push(ms);return delays.length;},()=>{},navigator);
                 delays.length=0;requests.length=0;
@@ -404,19 +404,36 @@ class FrameViewTest {
         assertTrue(out, out.contains("\"hiddenRequests\":0,\"hiddenScheduled\":0")); assertFalse(out, out.contains("\"shownRequests\":0"))
     }
 
-    @Test fun aButtonPostsItsFormWithTheButtonNameAndShowsTheFramesReply() {
+    @Test fun aButtonRunsItsActionThroughTheApiWithTheFormsFieldsAndShowsTheFramesReply() {
         val out = runScenario("""
-            (async()=>{fetchMode='ok';postReply='<p>Refreshing the album.</p>';
-              const button={name:'action',value:'refreshAlbum',disabled:false,setAttribute(){}};submit([['seconds','30']],button);await settle();
+            (async()=>{fetchMode='ok';postReply='{"ok":true,"message":"Refreshing the album."}';
+              const button={name:'action',value:'sharedAlbum',disabled:false,setAttribute(){}};submit([['sharedLink','https://x/y'],['action','sharedAlbum']],button);await settle();
               process.stdout.write(JSON.stringify({posts,message:message(),disabled:button.disabled}));})();
         """.trimIndent())
-        assertTrue(out, out.contains("\"body\":\"seconds=30&action=refreshAlbum\"")); assertEquals(out, 1, Regex("\"url\"").findAll(out.substringAfter("\"posts\":").substringBefore("\"message\"")).count())
+        assertTrue(out, out.contains("\"url\":\"/api/action/sharedAlbum?key=k\"")); assertTrue(out, out.contains("\"body\":\"sharedLink=https%3A%2F%2Fx%2Fy\""))
         assertTrue(out, out.contains("\"message\":\"Refreshing the album.\"")); assertTrue("the button works again", out.contains("\"disabled\":false"))
     }
 
-    @Test fun aRefusedButtonPostSaysSoAndBacksOffInsteadOfRetryingAtOnce() {
+    @Test fun savePostsEachSectionWithAControlInTheFormWholeAndNothingElse() {
+        val sections = sectionsLiteral
+        assertEquals("settings/playback", view(base, "v.requestsFor($sections, 'save', [['seconds','45'],['crop','on'],['playbackSettings','1']], ['seconds','crop','playbackSettings'])[0].path"))
+        assertEquals("seconds=45&crop=on", view(base, "v.requestsFor($sections, 'save', [['seconds','45'],['crop','on'],['playbackSettings','1']], ['seconds','crop','playbackSettings'])[0].body"))
+        assertEquals("1", view(base, "v.requestsFor($sections, 'save', [['seconds','45']], ['seconds']).length"))
+        assertEquals("action/refresh", view(base, "v.requestsFor($sections, 'refresh', [['action','refresh']], [])[0].path"))
+    }
+
+    @Test fun aRefusedRequestShowsTheFramesReasonWithoutBackingOff() {
         val out = runScenario("""
-            (async()=>{fetchMode='ok';postOk=false;const button={name:'action',value:'refreshAlbum',disabled:false,setAttribute(){}};
+            (async()=>{fetchMode='ok';postReply='{"ok":false,"message":"Choose 10 to 300 seconds per photo."}';const button={name:'action',value:'save',disabled:false,setAttribute(){}};
+              submit([['seconds','3']],button);await settle();
+              process.stdout.write(JSON.stringify({message:message(),next:delays[delays.length-1]||0}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"message\":\"Choose 10 to 300 seconds per photo.\"")); assertFalse("a refusal is not a lost connection", out.contains("\"next\":5000"))
+    }
+
+    @Test fun aLostConnectionDuringAPressSaysSoAndBacksOff() {
+        val out = runScenario("""
+            (async()=>{fetchMode='fail';const button={name:'action',value:'next',disabled:false,setAttribute(){}};
               submit([],button);await settle();
               process.stdout.write(JSON.stringify({message:message(),next:delays[delays.length-1]}));})();
         """.trimIndent())
