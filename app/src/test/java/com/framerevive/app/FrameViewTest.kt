@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {sectionOf,sectionFieldNames,autosaveBody,typedDirty,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,sectionOf,sectionFieldNames,autosaveBody,typedDirty,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -330,6 +330,75 @@ class FrameViewTest {
         assertFalse("a typed number is not sent until Save", typed.contains("/api/settings/")); assertTrue("the Save bar appears", typed.contains("\"barHidden\":false"))
         val same = runChange(base, """{"name":"seconds","type":"number","value":"30"}""", """{"ok":true,"message":"Saved."}""")
         assertTrue("an unchanged value keeps the bar hidden", same.contains("\"barHidden\":true"))
+    }
+
+    @Test fun theRetryDelayDoublesFromFiveSecondsToTwoMinutes() {
+        assertEquals("5000,10000,20000,40000,80000,120000,120000", view(base, "[1,2,3,4,5,6,7].map(v.retryDelay).join(',')"))
+        assertEquals("a count below one is treated as the first failure", "5000", view(base, "v.retryDelay(0)"))
+    }
+
+    /** Runs the page script with a connection the scenario controls, and returns what the scenario wrote with out(). */
+    private fun runScenario(scenario: String): String {
+        assumeTrue("Node.js is not installed", node != null)
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()), FrameApi.stateJson(base))
+        val page = Regex("<script>(.*?)</script>", RegexOption.DOT_MATCHES_ALL).findAll(html).last().groupValues[1]
+        val dir = kotlin.io.path.createTempDirectory("framepoll").toFile()
+        try {
+            val script = File(dir, "page.js").apply { writeText(page) }
+            val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(base)) }
+            val sections = File(dir, "sections.json").apply { writeText(FrameApi.sectionsJson()) }
+            val program = """
+                const fs=require('fs');const els={};const handlers={};const delays=[];const requests=[];const stateText=fs.readFileSync(process.argv[2],'utf8');let fetchMode='fail';
+                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,elements:[],tabIndex:0,naturalWidth:0,src:'',
+                  get textContent(){return this._t},set textContent(v){this._t=String(v)},get innerHTML(){return this._h},set innerHTML(v){this._h=String(v)},
+                  setAttribute(){},getAttribute(){return null},addEventListener(){},focus(){},replaceWith(){},querySelectorAll(){return []},
+                  querySelector(){return el(id+'>child')},getBoundingClientRect(){return {left:0,top:0,width:1,height:1}}};}return els[id];}
+                const document={hidden:false,getElementById:id=>id==='frameState'?{textContent:stateText}:id==='frameSections'?{textContent:fs.readFileSync(process.argv[3],'utf8')}:el(id),
+                  querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener:(t,f)=>{(handlers['doc:'+t]=handlers['doc:'+t]||[]).push(f);},createElement:()=>el('created'),body:{appendChild(){}}};
+                const window={getSelection:()=>null,open(){},addEventListener:(t,f)=>{(handlers['win:'+t]=handlers['win:'+t]||[]).push(f);},isSecureContext:false};
+                const navigator={onLine:true};
+                const fetchStub=u=>{requests.push(String(u));return fetchMode==='fail'?Promise.reject(new Error('offline')):Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"r"}':stateText)});};
+                const api=new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8')+';return {poll};')(
+                  document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,(f,ms)=>{delays.push(ms);return delays.length;},()=>{},navigator);
+                delays.length=0;requests.length=0;
+                const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+                const message=()=>el('actionResult')._t;
+                $scenario
+            """.trimIndent()
+            val process = ProcessBuilder(node, "-e", program, script.path, json.path, sections.path).redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().readText()
+            assertEquals("node: $out", 0, process.waitFor())
+            return out
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun aLostConnectionIsRetriedWithGrowingDelaysAndRecoversAtOnce() {
+        val out = runScenario("""
+            (async()=>{const seen=[];for(let i=0;i<7;i++){await api.poll();seen.push(delays[delays.length-1]);}
+              const last=message();fetchMode='ok';await api.poll();await settle();
+              process.stdout.write(JSON.stringify({seen,last,after:message(),paced:delays.includes(15000)}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"seen\":[5000,10000,20000,40000,80000,120000,120000]")); assertTrue(out, out.contains("\"last\":\"Connection interrupted. Trying again in 2 min.\""))
+        assertTrue("a good poll says so", out.contains("\"after\":\"Reconnected.\"")); assertTrue("and goes back to the normal pace", out.contains("\"paced\":true"))
+    }
+
+    @Test fun theOfflinePageDoesNotRetryAndReconnectsTheMomentTheConnectionReturns() {
+        val out = runScenario("""
+            (async()=>{navigator.onLine=false;await api.poll();const before={scheduled:delays.length,requests:requests.length,message:message()};
+              navigator.onLine=true;fetchMode='ok';for(const f of handlers['win:online']||[])f();await settle();
+              process.stdout.write(JSON.stringify({before,requestsAfter:requests.length}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"scheduled\":0,\"requests\":0")); assertTrue(out, out.contains("You are offline."))
+        assertFalse("it asks again once the connection is back", out.contains("\"requestsAfter\":0"))
+    }
+
+    @Test fun aHiddenTabStopsPollingAndResumesWhenItIsShownAgain() {
+        val out = runScenario("""
+            (async()=>{document.hidden=true;fetchMode='ok';await api.poll();const hiddenRequests=requests.length;const hiddenScheduled=delays.length;
+              document.hidden=false;for(const f of handlers['doc:visibilitychange']||[])f();await settle();
+              process.stdout.write(JSON.stringify({hiddenRequests,hiddenScheduled,shownRequests:requests.length}));})();
+        """.trimIndent())
+        assertTrue(out, out.contains("\"hiddenRequests\":0,\"hiddenScheduled\":0")); assertFalse(out, out.contains("\"shownRequests\":0"))
     }
 }
 

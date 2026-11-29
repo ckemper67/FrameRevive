@@ -6,6 +6,8 @@
 - **Albums**: connect a shared album link that opens without signing in; the Favorites album, stars not yet in Google, saved collages and the favorites backup.
 - **Advanced**: connection/activity details, copy diagnostics, upload and verify an APK, your private bookmark and HTTPS pairing help, recovery steps, and GitHub repository/releases links.
 
+When the connection is lost the page retries with growing waits (5 seconds, 10, 20 ... up to 2 minutes), stops while the browser reports it is offline or the tab is hidden, and reconnects at once when the connection returns or the tab is shown again. On the frame, the album and favorites size checks start a new round every two minutes whatever happened before. A failed attempt is retried up to two more times inside the round after a short, growing wait (about 1 to 2 seconds, then 2 to 4), and every attempt is cut off after 20 seconds in all, so a round is over well before the next begins. A failing check never makes the next round come later.
+
 The page has an icon (the FrameRevive mark) for browser tabs and for a phone's home screen: add the page to the home screen from your phone's browser menu and it uses that icon. The icon files are served without the key, since a browser asks for them without one; they are in `app/src/main/assets` (`icon-192.png`, `icon-512.png`), drawn from `tools/icon/frame-icon.svg`.
 
 The pairing help on Advanced explains how to trust the frame on an Android phone, with a **Download certificate** link (see `security-pairing.md`).
