@@ -210,6 +210,9 @@ class MainActivity : Activity() {
     @Volatile private var tileRects: List<PhotoLinks.Tile> = emptyList()
     @Volatile private var favoriteAlbumTitle = ""
     @Volatile private var favoriteAlbumNote = ""
+    /** The favorites album's size as Google reported it at the last read, to tell by the two-minute count check that it changed. -1 when unknown. */
+    @Volatile private var favoriteAlbumCount = -1
+    private val checkingFavoriteCount = AtomicBoolean(false)
     @Volatile private var favoritesReady = false
     @Volatile private var lastMerge = FavoriteAlbum.Merged(emptyList(), 0, 0)
     private val syncingFavorites = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -247,7 +250,7 @@ class MainActivity : Activity() {
         override fun run() { sync(); syncFavoriteAlbum(); handler.postDelayed(this, RefreshSchedule.INTERVAL_MS) }
     }
     private val countCheck = object : Runnable {
-        override fun run() { checkAlbumCount(); handler.postDelayed(this, 120_000) }
+        override fun run() { checkAlbumCount(); checkFavoriteCount(); handler.postDelayed(this, 120_000) }
     }
     private val clock = object : Runnable {
         override fun run() { updateHoliday(); checkSchedule(); handler.postDelayed(this, 30_000) }
@@ -456,7 +459,7 @@ class MainActivity : Activity() {
                 val p = rows.getJSONObject(i)
                 PhotoJson.read(p)
             }
-            favoriteAlbumLink = json.optString("link"); favoriteAlbumTitle = json.optString("title")
+            favoriteAlbumLink = json.optString("link"); favoriteAlbumTitle = json.optString("title"); favoriteAlbumCount = json.optInt("itemCount", -1)
             favoriteAlbumShare = json.optString("shareBase").takeIf { it.isNotBlank() }?.let { ShareLink(it, json.optString("shareKey")) }
         }
     }
@@ -471,8 +474,10 @@ class MainActivity : Activity() {
                 shared.photos.forEach { p -> rows.put(PhotoJson.write(p)) }
                 PrivatePhotosClient.writeAtomic(favoriteAlbumFile, JSONObject().put("link", link).put("title", shared.title).put("photos", rows)
                     .put("shareBase", shared.share?.base.orEmpty()).put("shareKey", shared.share?.key.orEmpty())
-                    .put("syncedAt", System.currentTimeMillis()).toString().toByteArray(Charsets.UTF_8))
+                    .put("syncedAt", System.currentTimeMillis()).put("itemCount", shared.itemCount ?: shared.photos.size).toString().toByteArray(Charsets.UTF_8))
                 favoriteAlbumLink = link; favoriteAlbumTitle = shared.title; favoriteAlbum = shared.photos; favoriteAlbumNote = ""
+                favoriteAlbumCount = shared.itemCount ?: shared.photos.size
+                prefs.edit().putLong("lastFavoriteSync", System.currentTimeMillis()).apply()
                 favoriteAlbumShare = shared.share
                 applyCombined()
             } catch (e: Exception) {
@@ -551,6 +556,20 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply()
             } finally { checkingCount.set(false) }
+        }
+    }
+    /** The same cheap size check for the favorites album: a changed size starts a read of it, so a photo added there shows up within minutes. */
+    private fun checkFavoriteCount() {
+        if (closed || !active || sleeping || favoriteAlbumLink.isBlank() || syncingFavorites.get() || !checkingFavoriteCount.compareAndSet(false, true)) return
+        val source = favoriteAlbumLink
+        network.execute {
+            try {
+                val count = PrivatePhotosClient(this, anonymous = true).sharedCount(source)
+                prefs.edit().putLong("lastFavoriteCountCheck", System.currentTimeMillis()).apply()
+                handler.post { if (!closed && active && !sleeping && favoriteAlbumLink == source && count != null && count != favoriteAlbumCount) syncFavoriteAlbum() }
+            } catch (_: Exception) {
+                // The hourly read still runs; a failed check changes nothing.
+            } finally { checkingFavoriteCount.set(false) }
         }
     }
     private fun hideControls() { controlsUntil = 0; controls.visibility = View.GONE; handler.removeCallbacks(hide) }
@@ -1405,7 +1424,7 @@ class MainActivity : Activity() {
             "dateStyle" to prefs.getString("dateStyle",DATE_ON_PICTURE).orEmpty(),
             "starButton" to prefs.getString("starButton","pause").orEmpty(),
             "shownStamp" to shownAt.toString(), "nowShowing" to nowShowingText(),
-            "favoriteLog" to favoriteLogSentence(), "photoTiles" to photoTiles(), "favoriteShare" to favoriteShare().id, "favoriteAlbumSummary" to favoriteAlbumSummary(), "favoriteSummary" to favoriteSummary(), "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
+            "favoriteLog" to favoriteLogSentence(), "photoTiles" to photoTiles(), "favoriteShare" to favoriteShare().id, "favoriteAlbumSummary" to favoriteAlbumSummary(), "favoriteSynced" to time("lastFavoriteSync"), "favoriteSummary" to favoriteSummary(), "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
             "frameStarCount" to starsNotInGoogle().first.toString(), "starsNotInGoogle" to starsNotInGoogle().second,
             "deckSummary" to PhotoDeck.stats(photos,playHistory).let { s ->
                 "Deck: ${s.total} photos · ${s.shown} shown (${s.percentShown}%) · ${s.unseen} never shown · built in ${deckMs} ms" },
@@ -1606,7 +1625,7 @@ class MainActivity : Activity() {
                 "resume" -> { handler.post { setPlaybackPaused(false) }; "Slideshow resumed." }
                 "next" -> { handler.post { showNext() }; "Advancing to the next photo." }
                 "previous" -> { handler.post { showPrevious() }; "Returning to the previous displayed photo, if available." }
-                "refresh" -> { handler.post { sync() }; "Album refresh requested; the slideshow will keep playing." }
+                "refresh" -> { handler.post { sync(); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }
                 else -> "Unknown action."
             }
         } catch (_: Exception) { "Could not save. Use valid times, 10–300 seconds, 1–2000 recent photos, a 0–60 day memory window, and a 0–100 mix." }

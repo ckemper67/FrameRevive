@@ -10,7 +10,7 @@ The tested build includes a shared Google Photos album source, automatic checks 
 
 - **Plus / Minus:** next / previous photo on initial press.
 - **Star:** pause/resume with a persistent Paused label. Hold about 2.5 seconds for the controls overlay, private QR code and address; the menu closes after 30 seconds without input.
-- **Web controls:** Everyday, Setup, and Debug & updates, including APK upload, safe diagnostics, and GitHub links.
+- **Web controls:** Now, Display, Mix, Albums and Advanced tabs, including APK upload, safe diagnostics, and GitHub links.
 - **Photo mix:** adjustable Recent/Memories slider, recent capture count, and seasonal date window. Defaults remain 300 recent photos, +/-14 days, and 50/50. Additions still get a first priority showing; capture date determines recent selection.
 - **Preloading:** a bounded background queue prepares upcoming photos; Debug shows Ready, Loading, Queued and Failed states.
 - **Gentle transitions:** optional 0.6-second crossfades between photos and collages.
