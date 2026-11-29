@@ -110,14 +110,6 @@ class FavoriteShareTest {
         assertTrue("b is the favorite and stays", "b" in result.kept.map { it.id })
     }
 
-    @Test fun theSummaryIsInPlainWords() {
-        assertEquals("About 12 a day; each one comes back about every 8 days.", FavoriteReport.sentence(100, 5, 240.0))
-        assertEquals("About 12 a day; each one comes back about every 4 weeks.", FavoriteReport.sentence(300, 5, 240.0))
-        assertEquals("About 24 a day; each one comes back about every 2 days.", FavoriteReport.sentence(50, 10, 240.0))
-        assertEquals("a short list is shown once a day at most", "About 5 a day; each one comes back about every day.", FavoriteReport.sentence(5, 10, 240.0))
-        assertEquals("Favorites are not shown more often.", FavoriteReport.sentence(100, 0, 240.0))
-    }
-
     @Test fun theSettingMapsToAShareAndDefaultsToNowAndThen() {
         assertEquals(0, FavoriteShare.of("off").percent)
         assertEquals(5, FavoriteShare.of("some").percent)

@@ -44,35 +44,12 @@ assertTrue("${theme.label} is named",page.contains("Collage theme: ${theme.label
 }
 assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
 }
-@Test fun ownerTextCannotBecomeMarkup() {
-        val payload = "<script>alert('private')</script>"
-        val page = FrameWeb.render(FrameWeb.State(mapOf("title" to payload, "albumId" to payload,
-            "syncError" to payload, "diagnostics" to payload), emptySet(), listOf(FrameWeb.Album(payload,payload))))
-        assertFalse(page.contains(payload))
-        assertTrue(page.contains("&lt;script&gt;"))
-        assertTrue(page.contains("https://github.com/letsteststuff/FrameRevive/releases"))
-    }
     @Test fun diagnosticsClassifyErrorsWithoutExportingCredentials() {
         val secret = "https://private.example/?key=secret-cookie"
         assertEquals("HTTP 403", FrameDiagnostics.errorSummary("HTTP 403 $secret"))
         assertEquals("Error recorded (see private controls page)", FrameDiagnostics.errorSummary(secret))
         assertEquals("Timeout", FrameDiagnostics.errorSummary("Request timed out $secret"))
         assertEquals("None", FrameDiagnostics.errorSummary(null))
-    }
-    @Test fun newSetupOffersSharedLinksWithoutSessionImportControlsOrHandlers() {
-        val page=FrameWeb.render(FrameWeb.State(emptyMap(),setOf("needsSetup")))
-        assertTrue(page.contains("name=\"sharedLink\""))
-        for(marker in listOf("sessionFile","importButton","Export All Cookies","value=\"loadAlbums\"","value='selectAlbum'","get-cookiestxt")) assertFalse(marker,page.contains(marker))
-        assertFalse(page.contains("<h2>Switch to a shared album link</h2>"))
-        assertTrue(page.contains("Not connected"))
-    }
-    @Test fun existingSessionGetsMigrationNoticeWhileSharedAlbumsDoNot() {
-        val legacy=FrameWeb.render(FrameWeb.State(emptyMap(),setOf("legacySession")))
-        assertTrue(legacy.contains("<h2>Switch to a shared album link</h2>"))
-        assertTrue(legacy.contains("cannot be renewed here"))
-        assertTrue(legacy.contains("Saved session (deprecated)"))
-        val shared=FrameWeb.render(FrameWeb.State(emptyMap(),setOf("shared")))
-        assertFalse(shared.contains("<h2>Switch to a shared album link</h2>"))
     }
     @Test fun everySettingFieldIsCoveredByASectionMarkerSoASectionSavesOnlyItself() {
         val page=FrameWeb.render(FrameWeb.State(emptyMap(),emptySet()))
@@ -95,15 +72,6 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertFalse(off.contains("name=\"pairs\" checked"))
         assertTrue(on.contains("name=\"pairSettings\" value=\"1\""))
         assertTrue(on.contains("Show pairs"))
-    }
-    @Test fun activeAlbumLinkIsEscapedAndStaysOutsideCopiedDiagnostics() {
-        val link="https://photos.app.goo.gl/example?test=<unsafe>"
-        val page=FrameWeb.render(FrameWeb.State(mapOf("albumLink" to link,"diagnostics" to "Safe report"),setOf("shared")))
-        assertTrue(page.contains("<dt>Album link</dt>"))
-        assertTrue(page.contains("https://photos.app.goo.gl/example?test=&lt;unsafe&gt;"))
-        assertFalse(page.contains(link))
-        val report=page.substringAfter("id=\"diagnosticReport\"").substringBefore("</pre>")
-        assertFalse(report.contains("photos.app.goo.gl"))
     }
     @Test fun theMixSettingsOfferTheRecencyChoiceWithTheStoredOneSelected() {
         val page=FrameWeb.render(FrameWeb.State(mapOf("recencyBias" to "even"),emptySet()))
@@ -137,11 +105,6 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertFalse(panel("albums").contains("value=\"refresh\"")); assertFalse(page.contains("value=\"checkFavoritesAlbum\""))
     }
 
-    @Test fun theFavoritesCardSaysWhenTheAlbumWasLastReadAndTheStatusRefreshesInPlace() {
-        val html = FrameWeb.render(FrameWeb.State(mapOf("favoriteSynced" to "Nov 29, 2026 9:15 AM"),emptySet()))
-        assertTrue(html.contains("Last read: Nov 29, 2026 9:15 AM"))
-        assertTrue(html.contains("'favoriteAlbumStatus'"))
-    }
 
     @Test fun theTabsAreNamedForTheJobTheyDo() {
         listOf("Home","Display","Playlist","Albums","Advanced").forEach { assertTrue(it,page.contains(">$it</button>")) }
@@ -280,5 +243,20 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
     @Test fun everyIdOnThePageIsUniqueSoLiveRefreshFindsOneBlock() {
         val ids = Regex("\\sid=\"([A-Za-z0-9_-]+)\"").findAll(page).map { it.groupValues[1] }.toList()
         assertEquals(ids.groupBy { it }.filter { it.value.size > 1 }.keys, emptySet<String>())
+    }
+
+    @Test fun thePageOffersSharedLinksWithoutSessionImportControlsOrHandlers() {
+        val page = FrameWeb.render(FrameWeb.State(emptyMap(), setOf("needsSetup")))
+        assertTrue(page.contains("name=\"sharedLink\""))
+        for (marker in listOf("sessionFile", "importButton", "Export All Cookies", "value=\"loadAlbums\"", "value='selectAlbum'", "get-cookiestxt")) assertFalse(marker, page.contains(marker))
+        assertTrue(page.contains("https://github.com/letsteststuff/FrameRevive/releases"))
+    }
+
+    @Test fun theServerPutsAnEmptyShellForEveryLiveBlockAndNoWording() {
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()))
+        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteSummary", "favoriteLog", "albumSource", "albumSummary", "setupStatus", "sourceNotice", "favoriteAlbumSummary",
+            "favoriteAlbumStatus", "connectionStatus", "gestureStatus", "powerStatus", "diagnosticReport", "updateStatus", "frameClock", "holidayStatus", "preloadSummary",
+            "preloadDetails", "collageLine", "pairLine", "previewNote").forEach { id -> assertTrue("$id is an empty shell", Regex("id=\"$id\"[^>]*></").containsMatchIn(html)) }
+        assertFalse("the page no longer re-reads itself for status", html.contains("fetch(location.href,{cache:'no-store'})"))
     }
 }

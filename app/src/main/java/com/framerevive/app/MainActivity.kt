@@ -496,15 +496,6 @@ class MainActivity : Activity() {
         network.execute { applyCombined() }
     }
 
-    private fun favoriteAlbumSummary(): String {
-        if (favoriteAlbumLink.isBlank()) return "No favorites album connected."
-        val vetoedHere = favoriteAlbum.count { it.id in favorites.vetoed }
-        val base = "$favoriteAlbumTitle: ${favoriteAlbum.size} photos, ${lastMerge.live} shown as favorites" +
-            (if (vetoedHere > 0) ", $vetoedHere un-starred here and hidden" else "") +
-            (if (lastMerge.hidden > 0) ", ${lastMerge.hidden} copies in the main album hidden so nothing shows twice." else ".")
-        return if (favoriteAlbumNote.isBlank()) base else "$base $favoriteAlbumNote"
-    }
-
     private fun saveCatalog(json: JSONObject) = PrivatePhotosClient.writeAtomic(File(filesDir, "album.json"), json.toString().toByteArray(Charsets.UTF_8))
     /** Writes the play history off the UI thread; the file holds one short row per photo. */
     private fun flushHistory() {
@@ -656,12 +647,6 @@ class MainActivity : Activity() {
         if (added) favoriteBadge.showAdded { updateFavoriteBadge() } else favoriteBadge.showRemoved { updateFavoriteBadge() }
     }
 
-    private fun favoriteSummary(): String {
-        val n = favorites.count
-        if (n == 0) return "No favorites yet. Star a photo from the frame's controls or the button below."
-        val head = if (favorites.fromGoogle > 0) "$n favorites (${favorites.fromGoogle} from Google)." else "$n favorite${if (n == 1) "" else "s"}."
-        return "$head ${FavoriteReport.sentence(n, favoriteShare().percent, PlaybackEngine.slotsPerDay(prefs.getInt("seconds",30), awakeHours()))}"
-    }
 
     /**
      * An album saved before its page address was kept has no Google Photos link until a full read finishes, which takes
@@ -699,8 +684,6 @@ class MainActivity : Activity() {
         return PhotoLinks.lines(tiles) { id -> PhotoLinks.url(if (id in fromFavorites) favoriteAlbumShare else mainShare, id) }
     }
 
-    private fun favoriteLogSentence(): String =
-        favoriteLog.sentence(LocalDate.now().toEpochDay(), favorites.ids.count { (playHistory[it]?.plays ?: 0) > 0 })
 
     private fun saveFavorites() {
         val text = favorites.export()
@@ -853,13 +836,6 @@ class MainActivity : Activity() {
         small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
         if (small !== b) small.recycle()
         return out.toByteArray()
-    }
-    private fun nowShowingText(): String {
-        val slide = lastSlide ?: return ""
-        val dates = FrameCaption.groupedDates(slide.photos).replace("\n", ", ")
-        val kind = when { slide.collage -> "Collage"; slide.pair -> "Pair"; else -> "" }
-        val star = if (slide.photos.any { favorites.isFavorite(it.id) }) " \u2605" else ""
-        return (if (kind.isEmpty()) dates else if (dates.isEmpty()) kind else "$kind, $dates") + star
     }
     private fun photoSize(p:FramePhoto):CollageLayout.Size = synchronized(cacheLock) {
         val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
@@ -1403,7 +1379,7 @@ class MainActivity : Activity() {
         val share = favoriteShare()
         val count = favorites.count
         val slots = PlaybackEngine.slotsPerDay(prefs.getInt("seconds", 30), awakeHours())
-        val perDay = if (share.percent > 0 && count > 0) (slots * share.percent / 100.0).coerceAtMost(count.toDouble()).takeIf { it > 0.0 } else null
+        val (perDay, returnDays) = FrameApi.favoritePace(count, share.percent, slots)
         val today = LocalDate.now().toEpochDay()
         val deck = PhotoDeck.stats(photos, playHistory)
         val slide = lastSlide
@@ -1414,7 +1390,7 @@ class MainActivity : Activity() {
             health = FrameApi.Health(needsSetup = photos.isEmpty(), legacySession = photos.isNotEmpty() && sharedLink.isBlank(), shared = sharedLink.isNotBlank(),
                 syncing = syncing.get(), busy = albumSwitching || syncing.get() || preloadEntries.any { it.status == PhotoPreloader.Status.QUEUED || it.status == PhotoPreloader.Status.LOADING },
                 setupMessage = setupMessage.takeIf { it.isNotBlank() }),
-            album = FrameApi.Album(title = title, photoCount = photos.size, pending = priorityIds.size, lastSuccessfulSync = ms("lastSuccessfulSync"), lastSyncAttempt = ms("lastSyncAttempt"),
+            album = FrameApi.Album(title = title, sharedLink = sharedLink.takeIf { it.isNotBlank() }, photoCount = photos.size, pending = priorityIds.size, lastSuccessfulSync = ms("lastSuccessfulSync"), lastSyncAttempt = ms("lastSyncAttempt"),
                 lastCountCheck = ms("lastCountCheck"), observedCount = prefs.getInt("observedCount", -1).takeIf { it >= 0 }, lastSyncError = note("lastSyncError"),
                 lastCountError = note("lastCountError"), lastPhotoError = note("lastPhotoError"), lastPhotoErrorAt = ms("lastPhotoErrorAt")),
             now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true, starred = slide?.photos?.any { favorites.isFavorite(it.id) } == true,
@@ -1422,7 +1398,7 @@ class MainActivity : Activity() {
                 slideFavorite = slide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
                 playbackPaused = playbackPaused, photoLoading = photoLoading, photoTiles = FrameApi.tiles(photoTiles())),
             favorites = FrameApi.Favorites(count = count, fromGoogle = favorites.fromGoogle, percent = share.percent, perDay = perDay,
-                returnDays = perDay?.let { count / it }, shownToday = favoriteLog.on(today), shownLast7 = favoriteLog.lastDays(today, 7), shownTotal = favoriteLog.total(),
+                returnDays = returnDays, shownToday = favoriteLog.on(today), shownLast7 = favoriteLog.lastDays(today, 7), shownTotal = favoriteLog.total(),
                 countingSinceEpochDay = favoriteLog.firstDay(), distinctShown = favorites.ids.count { (playHistory[it]?.plays ?: 0) > 0 },
                 frameStarCount = favorites.frameStars().size, starsNotInGoogle = starsNotInGoogle().second.lines().count { it.isNotBlank() },
                 album = if (favoriteAlbumLink.isBlank()) null else FrameApi.FavoriteAlbum(favoriteAlbumTitle = favoriteAlbumTitle, photos = favoriteAlbum.size, live = lastMerge.live,
@@ -1456,7 +1432,6 @@ class MainActivity : Activity() {
     private fun controlsState(): FrameWeb.State {
         val preloadEntries=preloader.snapshot()
         val preloadSummary=if(!prefs.getBoolean("preload",true)) "Disabled" else if(sleeping || !active) "Waiting while frame is inactive" else "Ready: ${preloadEntries.count { it.status == PhotoPreloader.Status.READY }} · Loading: ${preloadEntries.count { it.status == PhotoPreloader.Status.LOADING }} · Queued: ${preloadEntries.count { it.status == PhotoPreloader.Status.QUEUED }} · Failed: ${preloadEntries.count { it.status == PhotoPreloader.Status.FAILED }}"
-        val preloadDetails=preloadEntries.mapIndexed { i,e -> "${i+1}. ${java.time.Instant.ofEpochMilli(e.item.takenMs+e.item.offsetMs).atZone(java.time.ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS"))} — ${e.status.name.lowercase().replaceFirstChar { it.uppercase() }}" }.joinToString("\n")
 
         fun time(key: String) = prefs.getLong(key, 0).let { if (it == 0L) "Not yet" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) }
         val flags = mutableSetOf<String>()
@@ -1477,45 +1452,21 @@ class MainActivity : Activity() {
         }
         if (FramePower.hasScreenControl(this)) flags += "hardwareSleep"
         if (updater.isDeviceOwner()) flags += "deviceOwner"
+        // Only what the page's own forms and cards need at load; everything live comes from the typed state (apiSnapshot).
         val text = mapOf(
             "holidayTheme" to prefs.getString("holidayTheme", "off").orEmpty(),
-            "holidayActive" to HolidayTheme.labels[HolidayTheme.resolve(prefs.getString("holidayTheme", "off").orEmpty(), LocalDate.now())].orEmpty(),
             "recencyBias" to Recency.of(prefs.getString("recencyBias",null)).id, "skipBlurry" to sharpness().id, "memoryDays" to prefs.getInt("memoryDays",14).toString(),
             "recentPercent" to prefs.getInt("recentPercent",50).toString(), "memoryPercent" to (100-prefs.getInt("recentPercent",50)).toString(),
             "dateStyle" to prefs.getString("dateStyle",DATE_ON_PICTURE).orEmpty(),
             "starButton" to prefs.getString("starButton","pause").orEmpty(),
-            "shownStamp" to shownAt.toString(), "nowShowing" to nowShowingText(),
-            "favoriteLog" to favoriteLogSentence(), "photoTiles" to photoTiles(), "favoriteShare" to favoriteShare().id, "favoriteAlbumSummary" to favoriteAlbumSummary(), "favoriteSynced" to time("lastFavoriteSync"), "favoriteSummary" to favoriteSummary(), "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
+            "favoriteShare" to favoriteShare().id, "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
             "frameStarCount" to starsNotInGoogle().first.toString(), "starsNotInGoogle" to starsNotInGoogle().second,
             "deckSummary" to PhotoDeck.stats(photos,playHistory).let { s ->
                 "Deck: ${s.total} photos · ${s.shown} shown (${s.percentShown}%) · ${s.unseen} never shown · built in ${deckMs} ms" },
-            "previewNote" to prefs.getString("previewNote","").orEmpty(),
             "collageEvery" to prefs.getInt("collageEvery",20).toString(),
-            "collageSummary" to (if(!prefs.getBoolean("collages",true)) "Disabled" else "Every ${prefs.getInt("collageEvery",20)} individual photos · ${collageCadence.singles} shown · " +
-                (if(lastSlide?.collage == true) "${lastSlide?.photos?.size}-photo collage (${CollageThemes.byId(chooser.lastCollageTheme.orEmpty())?.label?.lowercase() ?: "a day"}) on screen, dates " +
-                    lastSlide?.photos?.map { it.date().toString() }?.distinct()?.joinToString() else "Single photo") +
-                " · Since start: ${chooser.collageReport()}"),
-            "pairSummary" to (if(!prefs.getBoolean("pairs",true)) "Disabled"
-                else "On · frame ${if(frameOrientation() == FrameOrientation.PORTRAIT) "portrait" else "landscape"} · ${if(lastSlide?.pair == true) "pair on screen" else "single photo"} · up to ${(PairSelection.MAX_CROP*100).toInt()}% crop per photo"),
-            "ownerSummary" to (if (updater.isDeviceOwner()) "FrameRevive runs this frame as device owner: updates install without Android's prompt." else "Not device owner: Android asks on the frame before each installation."),
-            "updateResult" to (prefs.getString("updateResult", null) ?: "No silent update attempted yet."),
-            "preloadSummary" to preloadSummary, "preloadDetails" to preloadDetails,
-            "frameTime" to java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.MEDIUM).format(java.util.Date()),
-            "frameTimeZone" to (java.util.TimeZone.getDefault().id + " (" + java.time.ZonedDateTime.now().offset.toString() + ")"),
-            "albumLink" to sharedLink,
-            "title" to title, "photoCount" to photos.size.toString(), "pending" to priorityIds.size.toString(),
-            "lastSync" to time("lastSuccessfulSync"), "lastAttempt" to time("lastSyncAttempt"),
             "seconds" to prefs.getInt("seconds",30).toString(), "brightness" to prefs.getInt("brightness",55).toString(),
             "sleepStart" to prefs.getString("sleepStart","22:00").orEmpty(), "sleepEnd" to prefs.getString("sleepEnd","07:00").orEmpty(),
-            "setupMessage" to setupMessage, "albumId" to albumId,
-            "bookmark" to stableUrl, "hostnameStatus" to (localName?.status ?: "Local hostname unavailable"),
-            "fingerprint" to tlsFingerprint, "countCheck" to time("lastCountCheck"),
-            "observedCount" to (prefs.getInt("observedCount",-1).takeIf { it >= 0 }?.toString() ?: "Not available"),
-            "syncError" to prefs.getString("lastSyncError",null).orEmpty(), "countError" to prefs.getString("lastCountError",null).orEmpty(),
-            "photoError" to prefs.getString("lastPhotoError",null).orEmpty(), "photoErrorAt" to time("lastPhotoErrorAt"),
-            "lastGesture" to prefs.getString("lastGesture","None yet").orEmpty(), "lastGestureAt" to time("lastGestureAt"),
-            "powerEvent" to prefs.getString("lastPowerEvent","No scheduled event recorded yet").orEmpty(),
-            "nextWake" to if (prefs.contains("nextWAKE")) time("nextWAKE") else "Schedule disabled",
+            "bookmark" to stableUrl, "hostnameStatus" to (localName?.status ?: "Local hostname unavailable"), "fingerprint" to tlsFingerprint,
             "diagnostics" to listOf(
                 "FrameRevive ${FrameWeb.VERSION}", buildReport(), "Android API ${android.os.Build.VERSION.SDK_INT}",
                 "Playback paused: $playbackPaused",
@@ -1551,7 +1502,7 @@ class MainActivity : Activity() {
                 "Private links and credentials omitted."
             ).joinToString("\n")
         )
-        return FrameWeb.State(text, flags, updateHtml=updater.panel(), recoveryHtml=RecoveryGuide.html(),
+        return FrameWeb.State(text, flags, recoveryHtml=RecoveryGuide.html(),
             albumHtml=runCatching { albumCardHtml() }.getOrDefault(""))
     }
 
