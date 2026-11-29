@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {esc,formatTime,formatDay,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {esc,formatTime,formatShort,formatDay,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -41,7 +41,7 @@ class FrameViewTest {
     @Test fun ownerTextInTheAlbumTitleCannotBecomeMarkup() {
         val html = view(StateFixture.sample(title = "<img src=x onerror=alert(1)> & \"co\""), "v.albumLineHtml(s)")
         assertFalse(html, html.contains("<img")); assertTrue(html, html.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &quot;co&quot;"))
-        assertTrue(html.contains("3204 photos \u00b7 2 waiting \u00b7 refreshed Not yet"))
+        assertTrue(html.contains("3204 photos \u00b7 2 waiting \u00b7 refreshed not yet"))
     }
 
     @Test fun thePictureControlsAreOneRowLikeAMediaPlayerAndFollowThePausedAndFavoriteState() {
@@ -103,5 +103,16 @@ class FrameViewTest {
             }
         } finally { dir.deleteRecursively() }
     }
-}
 
+    @Test fun theAlbumLineShowsWhenTheFrameLastCheckedAndWhenItLastReadTheAlbum() {
+        val read = 1_795_960_800_000L
+        val now = base.copy(timeMs = read + 3_600_000, album = base.album.copy(lastCountCheck = read + 1_800_000, lastSuccessfulSync = read))
+        val line = view(now, "v.albumLineHtml(s)")
+        assertTrue(line, Regex("waiting \u00b7 checked .* \u00b7 refreshed ").containsMatchIn(line))
+        assertEquals("same day: the time only", view(now, "new Intl.DateTimeFormat(undefined,{timeStyle:'short',timeZone:s.zoneId}).format(new Date(s.album.lastSuccessfulSync))"),
+            view(now, "v.formatShort(s.album.lastSuccessfulSync,s.zoneId,s.timeMs)"))
+        val older = view(now, "v.formatShort(s.timeMs-3*86400000,s.zoneId,s.timeMs)")
+        assertTrue("another day: the date as well ($older)", older.contains("2026"))
+        assertFalse("no check yet means no checked part", view(base, "v.albumLineHtml(s)").contains("checked"))
+    }
+}
