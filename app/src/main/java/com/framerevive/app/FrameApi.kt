@@ -98,8 +98,8 @@ object FrameApi {
                         val device: Device, val update: Update, val previewNote: String?)
 
     /** The snapshot as JSON. It has no field for the controls address, the certificate fingerprint, the favorites backup or the lists of starred
-     *  photos and saved collages. Addresses with the album's share key appear in two places only, as on the page: [Album.sharedLink] and the Google
-     *  Photos page of each photo on screen ([Now.photoTiles]). */
+     *  photos and saved collages. The album's own link ([Album.sharedLink], which carries its share key, as on the page) is the one address with a key in it;
+     *  the Google Photos address of each photo on screen ([Now.photoTiles]) is the library address and has none. */
     fun stateJson(s: Snapshot): String = encode(linkedMapOf(
         "ok" to true, "version" to s.version, "timeMs" to s.timeMs, "zoneId" to s.zoneId, "zoneOffsetSeconds" to s.zoneOffsetSeconds,
         "health" to s.health.fields(), "album" to s.album.fields(), "now" to s.now.fields(), "favorites" to s.favorites.fields(), "settings" to s.settings.fields(),

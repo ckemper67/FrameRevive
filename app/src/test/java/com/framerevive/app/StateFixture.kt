@@ -2,7 +2,7 @@ package com.framerevive.app
 
 /** A typical frame state for tests of the JSON interface and of the page's wording. */
 object StateFixture {
-    const val TILE_URL = "https://photos.google.com/share/AF1QipFixtureAlbum/photo/AF1QipFixturePhoto?key=FixtureShareKey"
+    const val TILE_URL = "https://photos.google.com/photo/AF1QipFixturePhoto"
     fun sample(title: String = "Family", caption: String = "March 4, 2021") = FrameApi.Snapshot(
         version = "0.5.26-alpha", timeMs = 1_795_969_000_000, zoneId = "America/Los_Angeles", zoneOffsetSeconds = -28_800,
         health = FrameApi.Health(needsSetup = false, legacySession = false, shared = true, syncing = false, busy = false, setupMessage = null),

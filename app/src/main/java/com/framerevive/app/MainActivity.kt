@@ -679,7 +679,7 @@ class MainActivity : Activity() {
         val byId = photos.asSequence().filter { it.id in wanted }.associateBy { it.id }
         val pending = FavoritesInGoogle.pending(stars, byId, favoriteAlbum)
         val lines = pending.joinToString("\n") { p ->
-            (PhotoLinks.url(mainShare, p.photo.id) ?: "") + "\t" + (if (p.photo.dated) p.photo.date().format(FrameCaption.DATE) else "Undated")
+            (PhotoLinks.url(p.photo.id) ?: "") + "\t" + (if (p.photo.dated) p.photo.date().format(FrameCaption.DATE) else "Undated")
         }
         return stars.size to lines
     }
@@ -688,8 +688,7 @@ class MainActivity : Activity() {
     private fun photoTiles(): String {
         val slide = lastSlide ?: return ""
         val tiles = if (slide.photos.size == 1) PhotoLinks.whole(slide.photos[0].id) else tileRects.takeIf { it.size == slide.photos.size } ?: return ""
-        val fromFavorites = favoriteAlbum.mapTo(HashSet()) { it.id }
-        return PhotoLinks.lines(tiles) { id -> PhotoLinks.url(if (id in fromFavorites) favoriteAlbumShare else mainShare, id) }
+        return PhotoLinks.lines(tiles) { id -> PhotoLinks.url(id) }
     }
 
 
