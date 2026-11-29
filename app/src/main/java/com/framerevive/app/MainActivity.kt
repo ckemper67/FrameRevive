@@ -403,7 +403,7 @@ class MainActivity : Activity() {
             remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) }, certificate = { tls.certificate.encoded },
                 icon = { name -> runCatching { assets.open(name).use { it.readBytes() } }.getOrNull() },
                 onRejected = { description -> prefs.edit().putString("lastRejectedRequest", FrameDiagnostics.recent(prefs.getString("lastRejectedRequest", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $description")).apply() },
-                api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { controlsState().text["diagnostics"].orEmpty() }, apply = { f ->
+                api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { diagnosticsReport() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
                 }).let { it.status to it.json } })
         } catch (_: Exception) { status.append("\nPhone management could not start.") }
@@ -1434,47 +1434,13 @@ class MainActivity : Activity() {
             previewNote = note("previewNote"))
     }
 
-    private fun remotePage(): String = FrameWeb.render(controlsState(), FrameApi.stateJson(apiSnapshot()))
-
-    private fun controlsState(): FrameWeb.State {
+    /** The diagnostics report: built only when it is asked for (the Advanced tab or Copy diagnostics), never for a page load or a poll. */
+    private fun diagnosticsReport(): String {
         val preloadEntries=preloader.snapshot()
         val preloadSummary=if(!prefs.getBoolean("preload",true)) "Disabled" else if(sleeping || !active) "Waiting while frame is inactive" else "Ready: ${preloadEntries.count { it.status == PhotoPreloader.Status.READY }} · Loading: ${preloadEntries.count { it.status == PhotoPreloader.Status.LOADING }} · Queued: ${preloadEntries.count { it.status == PhotoPreloader.Status.QUEUED }} · Failed: ${preloadEntries.count { it.status == PhotoPreloader.Status.FAILED }}"
 
         fun time(key: String) = prefs.getLong(key, 0).let { if (it == 0L) "Not yet" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) }
-        val flags = mutableSetOf<String>()
-        if (photos.isEmpty()) flags += "needsSetup"
-        if (photos.isNotEmpty() && sharedLink.isBlank()) flags += "legacySession"
-        if (playbackPaused) flags += "paused"
-        if (photoLoading) flags += "photoLoading"
-        if(prefs.getBoolean("collages",true)) flags += "collages"
-        if(prefs.getBoolean("pairs",true)) flags += "pairs"
-        if(prefs.getBoolean("preload",true)) flags += "preload"
-        if (sharedLink.isNotBlank()) flags += "shared"
-        if (lastSlide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true) flags += "slideFavorite"
-        if (syncing.get()) flags += "syncing"
-        if (albumSwitching || syncing.get() || preloadEntries.any { it.status == PhotoPreloader.Status.QUEUED || it.status == PhotoPreloader.Status.LOADING }) flags += "busy"
-        for (theme in CollageThemes.all) if (theme.id in enabledThemes()) flags += "collageTheme_${theme.id}"
-        for (name in listOf("schedule", "crop", "date", "gestures", "blurBackground", "gentleTransitions", "ambient")) {
-            if (prefs.getBoolean(name, name == "date" || name == "gestures" || name == "blurBackground" || name == "gentleTransitions" || name == "ambient" || name == "crop")) flags += name
-        }
-        if (FramePower.hasScreenControl(this)) flags += "hardwareSleep"
-        if (updater.isDeviceOwner()) flags += "deviceOwner"
-        // Only what the page's own forms and cards need at load; everything live comes from the typed state (apiSnapshot).
-        val text = mapOf(
-            "holidayTheme" to prefs.getString("holidayTheme", "off").orEmpty(),
-            "recencyBias" to Recency.of(prefs.getString("recencyBias",null)).id, "skipBlurry" to sharpness().id, "memoryDays" to prefs.getInt("memoryDays",14).toString(),
-            "recentPercent" to prefs.getInt("recentPercent",50).toString(), "memoryPercent" to (100-prefs.getInt("recentPercent",50)).toString(),
-            "dateStyle" to prefs.getString("dateStyle",DATE_ON_PICTURE).orEmpty(),
-            "starButton" to prefs.getString("starButton","pause").orEmpty(),
-            "favoriteShare" to favoriteShare().id, "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
-            "frameStarCount" to starsNotInGoogle().first.toString(), "starsNotInGoogle" to starsNotInGoogle().second,
-            "deckSummary" to PhotoDeck.stats(photos,playHistory).let { s ->
-                "Deck: ${s.total} photos · ${s.shown} shown (${s.percentShown}%) · ${s.unseen} never shown · built in ${deckMs} ms" },
-            "collageEvery" to prefs.getInt("collageEvery",20).toString(),
-            "seconds" to prefs.getInt("seconds",30).toString(), "brightness" to prefs.getInt("brightness",55).toString(),
-            "sleepStart" to prefs.getString("sleepStart","22:00").orEmpty(), "sleepEnd" to prefs.getString("sleepEnd","07:00").orEmpty(),
-            "bookmark" to stableUrl, "hostnameStatus" to (localName?.status ?: "Local hostname unavailable"), "fingerprint" to tlsFingerprint,
-            "diagnostics" to listOf(
+        return listOf(
                 "FrameRevive ${FrameWeb.VERSION}", buildReport(), "Android API ${android.os.Build.VERSION.SDK_INT}",
                 "Playback paused: $playbackPaused",
                 "Caption on screen: ${if (caption.visibility == View.VISIBLE) caption.text else "hidden"} (style ${prefs.getString("dateStyle",DATE_ON_PICTURE)})",
@@ -1508,7 +1474,38 @@ class MainActivity : Activity() {
                 "Gestures enabled: ${prefs.getBoolean("gestures",true)}",
                 "Last gesture: ${time("lastGestureAt")}",
                 "Private links and credentials omitted."
-            ).joinToString("\n")
+        ).joinToString("\n")
+    }
+
+    private fun remotePage(): String = FrameWeb.render(controlsState(), FrameApi.stateJson(apiSnapshot()))
+
+    private fun controlsState(): FrameWeb.State {
+        val flags = mutableSetOf<String>()
+        if(prefs.getBoolean("collages",true)) flags += "collages"
+        if(prefs.getBoolean("pairs",true)) flags += "pairs"
+        if(prefs.getBoolean("preload",true)) flags += "preload"
+        for (theme in CollageThemes.all) if (theme.id in enabledThemes()) flags += "collageTheme_${theme.id}"
+        for (name in listOf("schedule", "crop", "date", "gestures", "blurBackground", "gentleTransitions", "ambient")) {
+            if (prefs.getBoolean(name, name == "date" || name == "gestures" || name == "blurBackground" || name == "gentleTransitions" || name == "ambient" || name == "crop")) flags += name
+        }
+        if (FramePower.hasScreenControl(this)) flags += "hardwareSleep"
+        if (updater.isDeviceOwner()) flags += "deviceOwner"
+        val stars = starsNotInGoogle()
+        // Only what the page's own forms and cards need at load; everything live comes from the typed state (apiSnapshot).
+        val text = mapOf(
+            "holidayTheme" to prefs.getString("holidayTheme", "off").orEmpty(),
+            "recencyBias" to Recency.of(prefs.getString("recencyBias",null)).id, "skipBlurry" to sharpness().id, "memoryDays" to prefs.getInt("memoryDays",14).toString(),
+            "recentPercent" to prefs.getInt("recentPercent",50).toString(), "memoryPercent" to (100-prefs.getInt("recentPercent",50)).toString(),
+            "dateStyle" to prefs.getString("dateStyle",DATE_ON_PICTURE).orEmpty(),
+            "starButton" to prefs.getString("starButton","pause").orEmpty(),
+            "favoriteShare" to favoriteShare().id, "favoritesBackup" to favorites.export(), "savedCollages" to savedCollagesLines(),
+            "frameStarCount" to stars.first.toString(), "starsNotInGoogle" to stars.second,
+            "deckSummary" to PhotoDeck.stats(photos,playHistory).let { s ->
+                "Deck: ${s.total} photos · ${s.shown} shown (${s.percentShown}%) · ${s.unseen} never shown · built in ${deckMs} ms" },
+            "collageEvery" to prefs.getInt("collageEvery",20).toString(),
+            "seconds" to prefs.getInt("seconds",30).toString(), "brightness" to prefs.getInt("brightness",55).toString(),
+            "sleepStart" to prefs.getString("sleepStart","22:00").orEmpty(), "sleepEnd" to prefs.getString("sleepEnd","07:00").orEmpty(),
+            "bookmark" to stableUrl, "hostnameStatus" to (localName?.status ?: "Local hostname unavailable"), "fingerprint" to tlsFingerprint,
         )
         return FrameWeb.State(text, flags, recoveryHtml=RecoveryGuide.html(),
             albumHtml=runCatching { albumCardHtml() }.getOrDefault(""))
@@ -1545,22 +1542,18 @@ class MainActivity : Activity() {
                     val changingPlayback = fields["playbackSettings"] == "1"
                     val changingBrightness = fields["brightnessSettings"] == "1"
                     val changingHoliday = fields["holidaySettings"] == "1"
-                    val start = if (changingSleep) LocalTime.parse(fields["sleepStart"]) else LocalTime.parse(prefs.getString("sleepStart", "22:00"))
-                    val end = if (changingSleep) LocalTime.parse(fields["sleepEnd"]) else LocalTime.parse(prefs.getString("sleepEnd", "07:00"))
+                    val start = if (changingSleep) SettingsInput.time(fields, "sleepStart", "Use a sleep time like 22:00.") else LocalTime.parse(prefs.getString("sleepStart", "22:00"))
+                    val end = if (changingSleep) SettingsInput.time(fields, "sleepEnd", "Use a wake time like 07:00.") else LocalTime.parse(prefs.getString("sleepEnd", "07:00"))
                     require(start != end) { "Choose different sleep and wake times." }
-                    val seconds = if (changingPlayback) fields["seconds"]?.toIntOrNull() ?: 30 else prefs.getInt("seconds", 30)
-                    require(seconds in 10..300) { "Choose 10 to 300 seconds per photo." }
-                    val brightness = if (changingBrightness) fields["brightness"]?.toIntOrNull() ?: prefs.getInt("brightness",55) else prefs.getInt("brightness",55)
-                    require(brightness in 5..100) { "Choose 5 to 100 percent brightness." }
+                    val seconds = if (changingPlayback) SettingsInput.int(fields, "seconds", 10..300, "Choose 10 to 300 seconds per photo.") else prefs.getInt("seconds", 30)
+                    val brightness = if (changingBrightness) SettingsInput.int(fields, "brightness", 5..100, "Choose 5 to 100 percent brightness.") else prefs.getInt("brightness",55)
                     val changingMix=fields["mixSettings"] == "1"
-                    val memoryDays=if(changingMix) fields["memoryDays"]?.toIntOrNull() ?: error("Memory window required") else prefs.getInt("memoryDays",14)
-                    val recentPercent=if(changingMix) fields["recentPercent"]?.toIntOrNull() ?: error("Mix required") else prefs.getInt("recentPercent",50)
-                    require(memoryDays in 0..60 && recentPercent in 0..100)
-                    val collageEvery=if(changingMix) fields["collageEvery"]?.toIntOrNull() ?: prefs.getInt("collageEvery",20) else prefs.getInt("collageEvery",20)
+                    val memoryDays=if(changingMix) SettingsInput.int(fields, "memoryDays", 0..60, "Choose 0 to 60 days for the memory window.") else prefs.getInt("memoryDays",14)
+                    val recentPercent=if(changingMix) SettingsInput.int(fields, "recentPercent", 0..100, "Choose 0 to 100 percent recent photos.") else prefs.getInt("recentPercent",50)
+                    val collageEvery=if(changingMix) SettingsInput.int(fields, "collageEvery", 5..100, "Choose 5 to 100 photos between collages.") else prefs.getInt("collageEvery",20)
                     // Each theme is a checkbox of its own; at least one stays on so collages always have a source.
                     val themeOn = CollageThemes.all.associate { it.id to (if(changingMix) fields.containsKey("collageTheme_${it.id}") else prefs.getBoolean("collageTheme_${it.id}",true)) }
                         .let { chosen -> if(chosen.values.none { it }) chosen + (CollageThemes.DAY.id to true) else chosen }
-                    require(collageEvery in 5..100) { "Choose 5 to 100 photos between collages." }
                     val holidayTheme = (if (changingHoliday) fields["holidayTheme"] else null) ?: prefs.getString("holidayTheme", "off").orEmpty()
                     require(holidayTheme in HolidayTheme.labels) { "Choose a holiday theme from the list." }
                     val wasSleeping = FramePower.shouldSleep(this) || sleeping
