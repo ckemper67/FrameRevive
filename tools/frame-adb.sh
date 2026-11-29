@@ -47,3 +47,11 @@ REMOTE=$("$ADB" -s "$SERIAL" shell pm path "$PKG" | head -1 | sed 's/^package://
 INSTALLED=$("$ADB" -s "$SERIAL" shell sha256sum "$REMOTE" | awk '{print $1}' | tr -d '\r')
 BUILT=$(shasum -a 256 "$APK" | awk '{print $1}')
 if [ "$INSTALLED" = "$BUILT" ]; then echo "Installed and verified ($BUILT)."; else echo "The installed app differs from $APK ($INSTALLED)."; exit 1; fi
+# The app can be killed by its own replacement (a start during the install fails inside Android), which leaves a chooser on screen;
+# give it a few seconds, then start it if it is not running.
+sleep 8
+if [ -z "$("$ADB" -s "$SERIAL" shell pidof "$PKG" | tr -d '\r')" ]; then
+  "$ADB" -s "$SERIAL" shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+  sleep 5
+fi
+[ -n "$("$ADB" -s "$SERIAL" shell pidof "$PKG" | tr -d '\r')" ] && echo "The app is running." || { echo "The app is not running."; exit 1; }

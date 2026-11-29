@@ -4,6 +4,7 @@ package com.framerevive.app
  * The controls page's JSON interface, behind the same HTTPS address and management key as the page.
  *
  *   GET  /api/state                what the live parts of the page show
+ *   GET  /api/diagnostics          the diagnostics report (text), fetched when it is wanted so a poll stays cheap
  *   POST /api/settings/<section>   save one whole settings section (form-encoded body, as the page's forms send)
  *   POST /api/action/<name>        run one action (next, previous, pause, resume, favorite, refresh, ...)
  *
@@ -57,8 +58,9 @@ object FrameApi {
     data class Health(val needsSetup: Boolean, val legacySession: Boolean, val shared: Boolean, val syncing: Boolean, val busy: Boolean, val setupMessage: String?)
     data class Album(val title: String, val photoCount: Int, val pending: Int, val lastSuccessfulSync: Long?, val lastSyncAttempt: Long?, val lastCountCheck: Long?,
                      val observedCount: Int?, val lastSyncError: String?, val lastCountError: String?, val lastPhotoError: String?, val lastPhotoErrorAt: Long?)
-    /** What is on screen. [caption] is the dates the frame shows, as it shows them; [collage] and [pair] are false for a single photo. */
-    data class Now(val shownStamp: Long, val caption: String, val collage: Boolean, val pair: Boolean, val slideFavorite: Boolean, val playbackPaused: Boolean,
+    /** What is on screen. [caption] is the dates the frame shows, as it shows them; [collage] and [pair] are false for a single photo; [starred] is true when
+     *  any photo on screen is a favorite, and [slideFavorite] when the Favorite button would remove it (for a collage, when it is a saved collage). */
+    data class Now(val shownStamp: Long, val caption: String, val collage: Boolean, val pair: Boolean, val starred: Boolean, val slideFavorite: Boolean, val playbackPaused: Boolean,
                    val photoLoading: Boolean, val photoTiles: List<Tile>)
     /** The favorites album as last read. [live] shows as favorites, [hidden] is how many copies in the main album are hidden so nothing shows twice,
      *  [vetoedHere] is how many were un-starred on the frame, and [favoriteAlbumNote] says why the last read failed. */
@@ -88,7 +90,7 @@ object FrameApi {
     data class Update(val status: String, val installAllowed: Boolean, val staged: Boolean, val updateResult: String?)
     data class Snapshot(val version: String, val timeMs: Long, val zoneId: String, val zoneOffsetSeconds: Int, val health: Health, val album: Album, val now: Now,
                         val favorites: Favorites, val settings: Settings, val deck: Deck, val preload: Preload, val collages: Collages, val pairs: Pairs,
-                        val device: Device, val update: Update, val previewNote: String?, val diagnostics: String)
+                        val device: Device, val update: Update, val previewNote: String?)
 
     /** The snapshot as JSON. It has no field for the controls address, the album links, the fingerprint, the favorites backup or the lists of
      *  starred photos and saved collages. The one place an address appears is [Now.photoTiles]: the Google Photos page of each photo on screen,
@@ -98,13 +100,13 @@ object FrameApi {
         "health" to s.health.fields(), "album" to s.album.fields(), "now" to s.now.fields(), "favorites" to s.favorites.fields(), "settings" to s.settings.fields(),
         "deck" to s.deck.fields(), "preload" to linkedMapOf("state" to s.preload.state, "entries" to s.preload.entries.map { linkedMapOf("takenMs" to it.takenMs, "status" to it.status) }),
         "collages" to s.collages.fields(), "pairs" to s.pairs.fields(), "device" to s.device.fields(), "update" to s.update.fields(),
-        "previewNote" to s.previewNote, "diagnostics" to s.diagnostics))
+        "previewNote" to s.previewNote))
 
     private fun Health.fields() = linkedMapOf("needsSetup" to needsSetup, "legacySession" to legacySession, "shared" to shared, "syncing" to syncing, "busy" to busy, "setupMessage" to setupMessage)
     private fun Album.fields() = linkedMapOf("title" to title, "photoCount" to photoCount, "pending" to pending, "lastSuccessfulSync" to lastSuccessfulSync, "lastSyncAttempt" to lastSyncAttempt,
         "lastCountCheck" to lastCountCheck, "observedCount" to observedCount, "lastSyncError" to lastSyncError, "lastCountError" to lastCountError, "lastPhotoError" to lastPhotoError,
         "lastPhotoErrorAt" to lastPhotoErrorAt)
-    private fun Now.fields() = linkedMapOf("shownStamp" to shownStamp, "caption" to caption, "collage" to collage, "pair" to pair, "slideFavorite" to slideFavorite,
+    private fun Now.fields() = linkedMapOf("shownStamp" to shownStamp, "caption" to caption, "collage" to collage, "pair" to pair, "starred" to starred, "slideFavorite" to slideFavorite,
         "playbackPaused" to playbackPaused, "photoLoading" to photoLoading,
         "photoTiles" to photoTiles.map { linkedMapOf("left" to it.left, "top" to it.top, "right" to it.right, "bottom" to it.bottom, "url" to it.url) })
     private fun Favorites.fields() = linkedMapOf("count" to count, "fromGoogle" to fromGoogle, "percent" to percent, "perDay" to perDay, "returnDays" to returnDays,
@@ -162,11 +164,12 @@ object FrameApi {
     }
 
     /** Routes one API request. [route] is the path after "/api/". [apply] runs the page's save or action handler, throwing on failure. */
-    fun handle(method: String, route: String, body: Map<String, String>, state: () -> Snapshot, apply: (Map<String, String>) -> Outcome): Reply {
+    fun handle(method: String, route: String, body: Map<String, String>, state: () -> Snapshot, apply: (Map<String, String>) -> Outcome, diagnostics: () -> String = { "" }): Reply {
         fun error(status: Int, message: String) = Reply(status, "{\"ok\":false,\"message\":${quote(message)}}")
         val parts = route.trim('/').split('/')
         return try {
             when {
+                parts == listOf("diagnostics") -> if (method == "GET") Reply(200, "{\"ok\":true,\"diagnostics\":${quote(diagnostics())}}") else error(405, "Use GET for the diagnostics.")
                 parts == listOf("state") -> if (method == "GET") Reply(200, stateJson(state())) else error(405, "Use GET for the state.")
                 parts.size == 2 && parts[0] == "settings" -> if (method == "POST") outcome(apply(settingsFields(parts[1], body))) else error(405, "Use POST to save settings.")
                 parts.size == 2 && parts[0] == "action" -> if (method == "POST") outcome(apply(actionFields(parts[1], body))) else error(405, "Use POST to run an action.")
