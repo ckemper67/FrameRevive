@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {sectionOf,sectionFieldNames,autosaveBody,typedDirty,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -215,13 +215,14 @@ class FrameViewTest {
             val script = File(dir, "page.js").apply { writeText(page) }
             val a = File(dir, "first.json").apply { writeText(FrameApi.stateJson(first)) }
             val b = File(dir, "later.json").apply { writeText(FrameApi.stateJson(later)) }
+            val sections = File(dir, "sections.json").apply { writeText(FrameApi.sectionsJson()) }
             val program = """
                 const fs=require('fs');const els={};let current=fs.readFileSync(process.argv[2],'utf8');
-                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,tabIndex:0,naturalWidth:0,src:'',
+                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,elements:[],tabIndex:0,naturalWidth:0,src:'',
                   get textContent(){return this._t},set textContent(v){this._t=String(v);this.wrote=true},get innerHTML(){return this._h},set innerHTML(v){this._h=String(v);this.wrote=true},
                   setAttribute(){},getAttribute(){return null},addEventListener(){},focus(){},replaceWith(){},querySelectorAll(){return []},
                   querySelector(){return el(id+'>child')},getBoundingClientRect(){return {left:0,top:0,width:1,height:1}}};}return els[id];}
-                const document={getElementById:id=>id==='frameState'?{textContent:fs.readFileSync(process.argv[2],'utf8')}:el(id),
+                const document={getElementById:id=>id==='frameState'?{textContent:fs.readFileSync(process.argv[2],'utf8')}:id==='frameSections'?{textContent:fs.readFileSync(process.argv[4],'utf8')}:el(id),
                   querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener(){},createElement:()=>el('created'),body:{appendChild(){}}};
                 const window={getSelection:()=>null,open(){},addEventListener(){},isSecureContext:false};
                 const fetchStub=u=>Promise.resolve({ok:true,json:async()=>JSON.parse(String(u).includes('diagnostics')?'{"ok":true,"diagnostics":"report"}':fs.readFileSync(process.argv[3],'utf8'))});
@@ -230,7 +231,7 @@ class FrameViewTest {
                 const out={};const snap=()=>{for(const id in els)if(els[id].wrote)out[id]=els[id]._h||els[id]._t;};snap();const before=Object.assign({},out);
                 api.updateStatus().then(()=>{snap();process.stdout.write(JSON.stringify({before,after:out}));}).catch(e=>{console.error(e&&e.stack||e);process.exit(2);});
             """.trimIndent()
-            val process = ProcessBuilder(node, "-e", program, script.path, a.path, b.path).redirectErrorStream(true).start()
+            val process = ProcessBuilder(node, "-e", program, script.path, a.path, b.path, sections.path).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
             assertEquals("node: $out", 0, process.waitFor())
             return mapOf("json" to out)
@@ -248,6 +249,87 @@ class FrameViewTest {
         val after = result.substringAfter("\"after\":")
         assertTrue("a poll redraws from the new state", after.contains("value=\\\"resume\\\"") && after.contains("Polled title"))
         assertTrue("the diagnostics are fetched when the Advanced tab shows", after.contains("\"diagnosticReport\":\"report\"") || !after.contains("diagnosticReport") )
+    }
+
+    private val sectionsLiteral get() = "JSON.parse('" + FrameApi.sectionsJson() + "')"
+
+    @Test fun anAutoSaveSendsTheWholeSectionFromWhatIsSavedWithOnlyTheChangedControlOverlaid() {
+        val saved = base.copy(settings = base.settings.copy(seconds = 30, crop = true, date = true))
+        assertEquals("crop=on&seconds=30", view(saved, "v.autosaveBody($sectionsLiteral.playback, s.settings, 'date', false)"))
+        assertEquals("crop=on&date=on&seconds=30", view(saved, "v.autosaveBody($sectionsLiteral.playback, s.settings, 'crop', true)"))
+        assertEquals("a typed number the owner has not saved is never sent", "crop=on&date=on&seconds=30", view(saved, "v.autosaveBody($sectionsLiteral.playback, s.settings, 'crop', true)"))
+        val mix = view(base, "v.autosaveBody($sectionsLiteral.mix, s.settings, 'recencyBias', 'newest')")
+        listOf("recencyBias=newest", "recentPercent=50", "memoryDays=14", "skipBlurry=off", "favoriteShare=some", "collageEvery=20", "collages=on", "preload=on", "collageTheme_day=on", "collageTheme_anniversary=on")
+            .forEach { assertTrue("$it in $mix", mix.split('&').contains(it)) }
+        assertFalse("an off theme is left out", mix.contains("collageTheme_outing"))
+        assertEquals("schedule=on&sleepEnd=07%3A00&sleepStart=22%3A00".split('&').sorted(), view(base.copy(settings = base.settings.copy(schedule = false)), "v.autosaveBody($sectionsLiteral.sleep, s.settings, 'schedule', true)").split('&').sorted())
+        assertEquals("playback", view(base, "v.sectionOf($sectionsLiteral, 'date')")); assertEquals("mix", view(base, "v.sectionOf($sectionsLiteral, 'collageTheme_outing')"))
+        assertEquals("null", view(base, "v.sectionOf($sectionsLiteral, 'nothing')"))
+    }
+
+    @Test fun onlyTypedFieldsThatDifferFromWhatIsSavedMakeTheSaveBarAppear() {
+        assertEquals("false", view(base, "v.typedDirty(s.settings, {seconds:'30', brightness:'55', sleepStart:'22:00'})"))
+        assertEquals("true", view(base, "v.typedDirty(s.settings, {seconds:'45'})"))
+        assertEquals("false", view(base, "v.typedDirty(s.settings, {})"))
+    }
+
+    /** Fires a change on one control of the Display form and reports the requests made, the message shown, the control afterwards and the save bar. */
+    private fun runChange(state: FrameApi.Snapshot, control: String, settingsReply: String): String {
+        assumeTrue("Node.js is not installed", node != null)
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()), FrameApi.stateJson(state))
+        val page = Regex("<script>(.*?)</script>", RegexOption.DOT_MATCHES_ALL).findAll(html).last().groupValues[1]
+        val dir = kotlin.io.path.createTempDirectory("framechange").toFile()
+        try {
+            val script = File(dir, "page.js").apply { writeText(page) }
+            val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
+            val sections = File(dir, "sections.json").apply { writeText(FrameApi.sectionsJson()) }
+            val program = """
+                const fs=require('fs');const els={};const handlers={};const requests=[];const stateText=fs.readFileSync(process.argv[2],'utf8');
+                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,elements:[],tabIndex:0,naturalWidth:0,src:'',
+                  get textContent(){return this._t},set textContent(v){this._t=String(v)},get innerHTML(){return this._h},set innerHTML(v){this._h=String(v)},
+                  setAttribute(){},getAttribute(){return null},addEventListener(){},focus(){},replaceWith(){},querySelectorAll(){return []},
+                  querySelector(){return el(id+'>child')},getBoundingClientRect(){return {left:0,top:0,width:1,height:1}}};}return els[id];}
+                const control=JSON.parse(process.argv[4]);const bar=el('saveBar');bar.hidden=true;
+                const form={id:'displaySettings',elements:[],querySelector:()=>bar};
+                const target=Object.assign({tagName:'INPUT',form},control);form.elements=[target];
+                const document={getElementById:id=>id==='frameState'?{textContent:stateText}:id==='frameSections'?{textContent:fs.readFileSync(process.argv[3],'utf8')}:id==='displaySettings'?form:id==='mixSettings'?null:el(id),
+                  querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener:(t,f)=>{(handlers[t]=handlers[t]||[]).push(f);},createElement:()=>el('created'),body:{appendChild(){}}};
+                const window={getSelection:()=>null,open(){},addEventListener(){},isSecureContext:false};
+                const reply=process.argv[5];
+                const fetchStub=(u,o)=>{u=String(u);requests.push({url:u,body:o&&o.body||null});
+                  const body=u.includes('/api/settings/')?JSON.parse(reply):u.includes('diagnostics')?{ok:true,diagnostics:'r'}:JSON.parse(stateText);return Promise.resolve({ok:true,json:async()=>body});};
+                new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8'))(
+                  document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,()=>0,()=>{},{});
+                (async()=>{const kind=control.fire||'change';for(const f of handlers[kind]||[])f({target});
+                  for(let i=0;i<30;i++)await new Promise(r=>setImmediate(r));
+                  process.stdout.write(JSON.stringify({requests:requests.filter(r=>r.url.includes('/api/settings/')),message:el('actionResult')._t,checked:target.checked,value:target.value,barHidden:bar.hidden}));})().catch(e=>{console.error(e&&e.stack||e);process.exit(2);});
+            """.trimIndent()
+            val process = ProcessBuilder(node, "-e", program, script.path, json.path, sections.path, control, settingsReply).redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().readText()
+            assertEquals("node: $out", 0, process.waitFor())
+            return out
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun changingAToggleSavesItAtOnceFromWhatIsSavedAndSaysSo() {
+        val out = runChange(base, """{"name":"date","type":"checkbox","checked":false}""", """{"ok":true,"message":"Saved."}""")
+        assertTrue(out, out.contains("\"url\":\"/api/settings/playback?key=k\"")); assertTrue(out, out.contains("\"body\":\"crop=on&seconds=30\""))
+        assertTrue(out, out.contains("\"message\":\"Saved.\"")); assertTrue("the toggle stays as chosen", out.contains("\"checked\":false"))
+        assertEquals("one request, no full form post", 1, Regex("/api/settings/").findAll(out).count())
+    }
+
+    @Test fun aRefusedAutoSaveGivesTheReasonAndPutsTheControlBack() {
+        val out = runChange(base, """{"name":"ambient","type":"checkbox","checked":false}""", """{"ok":false,"message":"Choose 5 to 100 percent brightness."}""")
+        assertTrue(out, out.contains("\"message\":\"Choose 5 to 100 percent brightness.\"")); assertTrue("the toggle goes back to what is saved", out.contains("\"checked\":true"))
+    }
+
+    @Test fun aSelectSavesAtOnceAndATypedNumberOnlyShowsTheSaveBar() {
+        val select = runChange(base, """{"name":"starButton","type":"select-one","tagName":"SELECT","value":"favorite"}""", """{"ok":true,"message":"Saved."}""")
+        assertTrue(select, select.contains("\"url\":\"/api/settings/star?key=k\"")); assertTrue(select, select.contains("starButton=favorite"))
+        val typed = runChange(base, """{"name":"seconds","type":"number","value":"45"}""", """{"ok":true,"message":"Saved."}""")
+        assertFalse("a typed number is not sent until Save", typed.contains("/api/settings/")); assertTrue("the Save bar appears", typed.contains("\"barHidden\":false"))
+        val same = runChange(base, """{"name":"seconds","type":"number","value":"30"}""", """{"ok":true,"message":"Saved."}""")
+        assertTrue("an unchanged value keeps the bar hidden", same.contains("\"barHidden\":true"))
     }
 }
 

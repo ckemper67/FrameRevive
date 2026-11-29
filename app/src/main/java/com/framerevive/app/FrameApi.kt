@@ -18,10 +18,10 @@ object FrameApi {
 
     /** The fields of one settings section. A section is saved whole: every [required] field must be sent, because the server
      *  would otherwise fall back to a default and silently reset it. Checkboxes are never required; absent means off. */
-    class Section(val marker: String, val required: Set<String>, val fields: Set<String>, val prefixes: Set<String> = emptySet())
+    class Section(val marker: String, val required: Set<String>, val fields: Set<String>, val checkboxes: Set<String>, val prefixes: Set<String> = emptySet())
 
     private fun section(marker: String, required: Set<String> = emptySet(), checkboxes: Set<String> = emptySet(), prefixes: Set<String> = emptySet()) =
-        Section(marker, required, required + checkboxes, prefixes)
+        Section(marker, required, required + checkboxes, checkboxes, prefixes)
 
     val sections: Map<String, Section> = mapOf(
         "playback" to section("playbackSettings", setOf("seconds"), setOf("crop", "date")),
@@ -39,6 +39,11 @@ object FrameApi {
             setOf("recentPercent", "memoryDays", "recencyBias", "skipBlurry", "favoriteShare", "collageEvery"),
             setOf("collages", "preload"), prefixes = setOf("collageTheme_")),
     )
+
+    /** The sections as the page's script needs them to build an auto-save request: each one's fields, which of them are checkboxes (off when absent),
+     *  and the prefixes of fields that come in a set (one per collage theme, all checkboxes). */
+    fun sectionsJson(): String = encode(sections.mapValues { (_, s) ->
+        linkedMapOf("fields" to s.fields.sorted(), "checkboxes" to s.checkboxes.sorted(), "prefixes" to s.prefixes.sorted()) })
 
     /** Actions the API runs. "save" is not here (settings go through their own section) and neither is the APK upload. */
     val actions = setOf("next", "previous", "pause", "resume", "favorite", "refresh", "sharedAlbum", "favoritesAlbum", "checkFavoritesAlbum",
