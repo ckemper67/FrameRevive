@@ -143,13 +143,14 @@ class FrameRemoteTest {
         } finally { s.close() }
     }
 
-    private fun rawRequest(server: FrameRemote, method: String, path: String, body: String = "", origin: String? = null): String =
+    private fun rawRequest(server: FrameRemote, method: String, path: String, body: String = "", origin: String? = null, extra: List<String> = emptyList()): String =
         ManagementTlsFixture.connect(server.port).use { socket ->
             socket.soTimeout = 3000
             val bytes = body.toByteArray(Charsets.UTF_8)
             val header = buildString {
                 append("$method $path HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n")
                 if (origin != null) append("Origin: $origin\r\n")
+                extra.forEach { append("$it\r\n") }
                 append("Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
             }
             socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
@@ -182,4 +183,71 @@ class FrameRemoteTest {
             assertTrue(reply.startsWith("HTTP/1.1 404")); assertTrue(reply.contains("application/json")); assertFalse(reply.contains("page"))
         }
     }
+
+    @Test fun aMissingKeyAndAWrongKeyAreToldApart() {
+        FrameRemote("the-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s ->
+            val none = request(s, "/")
+            val wrong = request(s, "/?key=nope")
+            val empty = request(s, "/?key=")
+            assertEquals(403, none.first); assertEquals(403, wrong.first); assertEquals(403, empty.first)
+            assertTrue(none.second, none.second.contains("no key")); assertFalse(none.second.contains("the-key"))
+            assertTrue(wrong.second, wrong.second.contains("does not match")); assertFalse(wrong.second.contains("the-key")); assertTrue(empty.second.contains("does not match"))
+            assertEquals(200, request(s, "/?key=the-key").first)
+        }
+    }
+
+    @Test fun theCertificateIsAPublicDownloadForAPhoneButNeedsTheKey() {
+        val der = byteArrayOf(0x30, 0x03, 0x02, 0x01, 0x05)
+        FrameRemote("cert-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), certificate = { der }).use { s ->
+            assertTrue(rawRequest(s, "GET", "/?cert=1").startsWith("HTTP/1.1 403")); assertTrue(rawRequest(s, "GET", "/?key=wrong&cert=1").startsWith("HTTP/1.1 403"))
+            val ok = ManagementTlsFixture.connect(s.port).use { socket ->
+                socket.soTimeout = 3000
+                socket.getOutputStream().apply { write("GET /?key=cert-key&cert=1 HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
+                socket.getInputStream().readBytes()
+            }
+            val text = String(ok, Charsets.ISO_8859_1)
+            assertTrue(text.startsWith("HTTP/1.1 200")); assertTrue(text.contains("Content-Type: application/x-x509-ca-cert")); assertTrue(text.contains("filename=\"framerevive-controls.crt\""))
+            assertArrayEquals(der, ok.copyOfRange(ok.size - der.size, ok.size))
+        }
+        FrameRemote("cert-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s -> assertTrue(rawRequest(s, "GET", "/?key=cert-key&cert=1").startsWith("HTTP/1.1 404")) }
+    }
+
+    @Test fun aRejectedRequestIsDescribedWithoutTheKeyOrAnyParameterValue() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+        FrameRemote("the-secret-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
+            request(s, "/"); request(s, "/?key=nope&tab=albums"); request(s, "/api/state?key=")
+            request(s, "/?key=the-secret-key")
+            assertEquals(3, seen.size)
+            assertTrue(seen[0], seen[0].startsWith("GET /, key missing"))
+            assertTrue(seen[1], seen[1].contains("GET /?[key,tab], key wrong (length 4)")); assertFalse(seen[1].contains("nope")); assertFalse(seen[1].contains("albums"))
+            assertTrue(seen[2], seen[2].contains("key wrong (length 0)"))
+            assertFalse("the real key is never described", seen.any { it.contains("the-secret-key") })
+        }
+    }
+
+    @Test fun aBrowsersIconRequestIsAnsweredWithNothingAndIsNotCountedAsRejected() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+        FrameRemote("icon-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), onRejected = { seen += it }).use { s ->
+            assertEquals(204, request(s, "/favicon.ico").first)
+            assertTrue("nothing was recorded", seen.isEmpty())
+            assertEquals("everything else still needs the key", 403, request(s, "/other").first); assertEquals(1, seen.size)
+        }
+    }
+
+    @Test fun aPageLoadFromAnotherAppIsLetInButOtherCrossSiteRequestsAreNot() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
+        FrameRemote("scan-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), image = { byteArrayOf(1) }, onRejected = { seen += it }).use { s ->
+            fun get(path: String, vararg h: String) = rawRequest(s, "GET", path, extra = listOf("Sec-Fetch-Site: cross-site") + h)
+            val scan = get("/?key=scan-key", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document", "Sec-Fetch-User: ?1")
+            assertTrue("a QR scanner's page load shows the page", scan.startsWith("HTTP/1.1 200")); assertTrue(scan.endsWith("page"))
+            assertTrue("a script's request is refused", get("/api/state?key=scan-key", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty").startsWith("HTTP/1.1 403"))
+            assertTrue("an image from another site is refused", get("/?key=scan-key&image=current", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: image").startsWith("HTTP/1.1 403"))
+            assertTrue("a frame is refused", get("/?key=scan-key", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: iframe").startsWith("HTTP/1.1 403"))
+            assertTrue("a form post from another site is refused", rawRequest(s, "POST", "/?key=scan-key", "action=next",
+                extra = listOf("Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document")).startsWith("HTTP/1.1 403"))
+            assertTrue("the key is still needed", get("/", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document").startsWith("HTTP/1.1 403"))
+            assertTrue("a refusal says why", seen.any { it.contains("cross-site cors/empty") } && seen.any { it.contains("cross-site navigate/iframe") })
+        }
+    }
 }
+
