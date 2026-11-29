@@ -123,8 +123,28 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         val card="<article class=\"card\" id=\"albumStats\"><h2>Your album</h2></article>"
         val page=FrameWeb.render(FrameWeb.State(emptyMap(),emptySet(),albumHtml=card))
         assertEquals(1,Regex("id=\"albumStats\"").findAll(page).count())
-        assertTrue(page.indexOf("id=\"albumStats\"") < page.indexOf("class=\"save-bar\""))
+        val mix = page.substring(page.indexOf("<section id=\"playlist\""), page.indexOf("<section id=\"albums\""))
+        assertTrue(mix.contains("id=\"albumStats\"")); assertTrue(mix.indexOf("id=\"albumStats\"") < mix.indexOf("class=\"save-bar\""))
         assertFalse(FrameWeb.render(FrameWeb.State(emptyMap(),emptySet())).contains("albumStats"))
+        val fold=mix.substring(mix.indexOf("<details class=\"fold\">"))
+        assertTrue("album numbers are folded away",fold.indexOf("id=\"albumStats\"") in 1 until fold.indexOf("</details>"))
+        assertFalse("the fold is closed until opened",fold.startsWith("<details class=\"fold\" open"))
+    }
+
+    @Test fun oneRefreshAlbumsButtonOnHomeRefreshesEveryAlbumAndAlbumsHasNoneOfItsOwn() {
+        assertEquals(1,Regex("value=\"refresh\"").findAll(page).count())
+        assertTrue(panel("home").contains("value=\"refresh\"")); assertTrue(panel("home").contains("Refresh albums"))
+        assertFalse(panel("albums").contains("value=\"refresh\"")); assertFalse(page.contains("value=\"checkFavoritesAlbum\""))
+    }
+
+    @Test fun theFavoritesCardSaysWhenTheAlbumWasLastReadAndTheStatusRefreshesInPlace() {
+        val html = FrameWeb.render(FrameWeb.State(mapOf("favoriteSynced" to "Nov 29, 2026 9:15 AM"),emptySet()))
+        assertTrue(html.contains("Last read: Nov 29, 2026 9:15 AM"))
+        assertTrue(html.contains("'favoriteAlbumStatus'"))
+    }
+
+    @Test fun theTabsAreNamedForTheJobTheyDo() {
+        listOf("Home","Display","Playlist","Albums","Advanced").forEach { assertTrue(it,page.contains(">$it</button>")) }
     }
     @Test fun theRoundSizeIsNotASettingAnyMore() {
         val page=FrameWeb.render(FrameWeb.State(mapOf("roundSize" to "300","memoryDays" to "14"),emptySet()))
@@ -194,7 +214,94 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         val hostile = "<script>x</script>\t1\tframe\t0"
         val page = FrameWeb.render(FrameWeb.State(mapOf("favoritesBackup" to hostile), emptySet()))
         assertFalse(page.contains("<script>x</script>")); assertTrue(page.contains("&lt;script&gt;x"))
-        assertTrue(page.contains("name=\"favoritesLink\"")); assertTrue(page.contains("value=\"favoritesAlbum\"")); assertTrue(page.contains("value=\"checkFavoritesAlbum\""))
+        assertTrue(page.contains("name=\"favoritesLink\"")); assertTrue(page.contains("value=\"favoritesAlbum\"")); assertFalse(page.contains("value=\"checkFavoritesAlbum\""))
         assertTrue(page.contains("name=\"favoritesImport\"")); assertTrue(page.contains("value=\"importFavorites\""))
+    }
+
+    private val page get() = FrameWeb.render(FrameWeb.State(emptyMap(),emptySet()))
+    private fun panel(id: String): String {
+        val start = page.indexOf("<section id=\"$id\"")
+        assertTrue("no panel $id", start >= 0)
+        return page.substring(start, page.indexOf("</section>", start))
+    }
+    private fun form(id: String): String {
+        val start = page.indexOf("<form method=\"post\" id=\"$id\"")
+        assertTrue("no form $id", start >= 0)
+        return page.substring(start, page.indexOf("</form>", start))
+    }
+    private val markers = listOf("playbackSettings","brightnessSettings","ambientSettings","backgroundSettings","transitionSettings","dateSettings",
+        "pairSettings","sleepSettings","gestureSettings","starSettings","holidaySettings","mixSettings")
+    private val mixFields = listOf("recentPercent","memoryDays","recencyBias","favoriteShare","skipBlurry","preload","collages","collageEvery","collageTheme_day")
+    private val displayFields = listOf("seconds","crop","blurBackground","gentleTransitions","date","dateStyle","pairs","brightness","ambient","schedule",
+        "sleepStart","sleepEnd","gestures","starButton","holidayTheme")
+
+    @Test fun thePageHasFiveTabsInOrder() {
+        val order = listOf("home","display","playlist","albums","advanced").map { page.indexOf("<section id=\"$it\"") }
+        assertTrue(order.all { it >= 0 }); assertEquals(order.sorted(), order)
+        listOf("home","display","playlist","albums","advanced").forEach { assertTrue(page.contains("data-tab=\"$it\"")) }
+        assertFalse(page.contains("data-tab=\"setup\"")); assertFalse(page.contains("data-tab=\"debug\""))
+    }
+
+    @Test fun theOldAddressesStillOpenTheRightTab() {
+        assertTrue(page.contains("everyday:'home'")); assertTrue(page.contains("setup:'albums'")); assertTrue(page.contains("debug:'advanced'"))
+        assertTrue(page.contains("favorites:'albums'")); assertFalse(page.contains("now:")); assertFalse(page.contains("mix:'")); assertTrue(page.contains("id=\"favorites\""))
+    }
+
+    @Test fun displayAndMixAreSeparateFormsSoSavingOneCannotTouchTheOther() {
+        val display = form("displaySettings"); val mix = form("mixSettings")
+        assertTrue(display.contains("value=\"save\"")); assertTrue(mix.contains("value=\"save\""))
+        markers.filter { it != "mixSettings" }.forEach { assertTrue("$it in display", display.contains("name=\"$it\" value=\"1\"")); assertFalse("$it in mix", mix.contains("name=\"$it\"")) }
+        assertTrue(mix.contains("name=\"mixSettings\" value=\"1\"")); assertFalse(display.contains("name=\"mixSettings\""))
+        displayFields.forEach { assertTrue("$it in display", display.contains("name=\"$it\"")); assertFalse("$it in mix", mix.contains("name=\"$it\"")) }
+        mixFields.forEach { assertTrue("$it in mix", mix.contains("name=\"$it\"")); assertFalse("$it in display", display.contains("name=\"$it\"")) }
+    }
+
+    @Test fun everyMarkerSitsInTheSameFormAsItsFields() {
+        val groups = mapOf("playbackSettings" to listOf("seconds","crop","date"), "brightnessSettings" to listOf("brightness"),
+            "ambientSettings" to listOf("ambient"), "backgroundSettings" to listOf("blurBackground"), "transitionSettings" to listOf("gentleTransitions"),
+            "dateSettings" to listOf("dateStyle"), "pairSettings" to listOf("pairs"), "sleepSettings" to listOf("schedule","sleepStart","sleepEnd"),
+            "gestureSettings" to listOf("gestures"), "starSettings" to listOf("starButton"), "holidaySettings" to listOf("holidayTheme"),
+            "mixSettings" to mixFields)
+        groups.forEach { (marker, fields) ->
+            val home = listOf(form("displaySettings"), form("mixSettings")).single { it.contains("name=\"$marker\"") }
+            fields.forEach { assertTrue("$it is not with $marker", home.contains("name=\"$it\"")) }
+        }
+    }
+
+    @Test fun favoritesAreSplitByWhatTheyDoNotWhereTheyWereBuilt() {
+        assertTrue(panel("home").contains("value=\"favorite\"")); assertTrue(panel("home").contains("id=\"favoriteSummary\""))
+        assertTrue(panel("playlist").contains("name=\"favoriteShare\""))
+        assertTrue(panel("display").contains("name=\"starButton\""))
+        val albums = panel("albums")
+        listOf("name=\"favoritesLink\"","id=\"favoriteAlbumStatus\"","name=\"favoritesImport\"").forEach { assertTrue(it, albums.contains(it)) }
+        assertFalse(panel("home").contains("name=\"favoritesLink\"")); assertFalse(panel("advanced").contains("name=\"favoritesLink\""))
+    }
+
+    @Test fun savedCollagesAndTheStarListLiveOnTheAlbumsTab() {
+        val state = FrameWeb.State(mapOf("savedCollages" to "abc1\t2026-11-27\t3","frameStarCount" to "1","starsNotInGoogle" to "https://photos.google.com/x\tMarch 4"),emptySet())
+        val html = FrameWeb.render(state)
+        val albums = html.substring(html.indexOf("<section id=\"albums\""), html.indexOf("<section id=\"advanced\""))
+        assertTrue(albums.contains("Saved collages")); assertTrue(albums.contains("Stars not yet in Google"))
+        assertTrue(albums.indexOf("id=\"favorites\"") < albums.indexOf("Saved collages"))
+    }
+
+    @Test fun eachTabHoldsTheJobsThePlanGivesIt() {
+        assertTrue(panel("playlist").contains("value=\"previewCollage\"")); assertFalse(panel("advanced").contains("value=\"previewCollage\""))
+        assertTrue(panel("albums").contains("name=\"sharedLink\"")); assertTrue(panel("albums").contains("id=\"albumSummary\""))
+        assertTrue(panel("advanced").contains("id=\"diagnosticReport\"")); assertTrue(panel("advanced").contains("id=\"apkUpload\""))
+        assertTrue(panel("advanced").contains("Controls address"))
+        assertTrue(panel("home").contains("id=\"nowAlbum\""))
+    }
+
+    @Test fun theHealthLinkPointsAtTheTabsThatExist() {
+        val needsSetup = FrameWeb.render(FrameWeb.State(emptyMap(),setOf("needsSetup")))
+        assertTrue(needsSetup.contains("href='#albums'")); assertFalse(needsSetup.contains("href='#setup'"))
+        val broken = FrameWeb.render(FrameWeb.State(mapOf("syncError" to "boom"),emptySet()))
+        assertTrue(broken.contains("href='#advanced'")); assertFalse(broken.contains("href='#debug'"))
+    }
+
+    @Test fun everyIdOnThePageIsUniqueSoLiveRefreshFindsOneBlock() {
+        val ids = Regex("\\sid=\"([A-Za-z0-9_-]+)\"").findAll(page).map { it.groupValues[1] }.toList()
+        assertEquals(ids.groupBy { it }.filter { it.value.size > 1 }.keys, emptySet<String>())
     }
 }

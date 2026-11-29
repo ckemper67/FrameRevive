@@ -39,10 +39,10 @@ The page should make the first rows effortless and keep the last rows out of the
 
 ## Proposed pages
 
-Five tabs: **Now**, **Display**, **Mix**, **Albums**, **Advanced**. The tab bar fits one phone width. Albums is a tab of
+Five tabs: **Home**, **Display**, **Playlist**, **Albums**, **Advanced**. Their addresses are `#home`, `#display`, `#playlist`, `#albums` and `#advanced`. The tab bar fits one phone width. Albums is a tab of
 its own because more albums may be added later.
 
-### 1. Now (the picture controls)
+### 1. Home (the picture controls)
 
 The page the owner lands on. It should fit one phone screen with no scrolling.
 
@@ -79,7 +79,7 @@ All the settings about the screen and the box itself, in short cards:
 One Save for the page. "Holiday decorations" and "Buttons and gestures" can fold behind a "More" disclosure if the page is
 still too long.
 
-### 3. Mix (what the frame chooses to show)
+### 3. Playlist (what the frame chooses to show)
 
 The curation settings, written as questions the owner can answer:
 
@@ -105,7 +105,7 @@ later as one more card.
 
 Favorites live here because they are the part the owner keeps and, through Google, sources: an album, a to-do list of stars to
 add to it, and the owner's saved items. Only the two things that change behavior stay elsewhere: the Favorite button on Now
-and the share on Mix. If albums multiply, Favorites remains one heading below them.
+and the share on Playlist. If albums multiply, Favorites remains one heading below them.
 
 ### 5. Advanced
 
@@ -120,8 +120,8 @@ For the rare job and for support.
 
 | Piece | Today | Proposed |
 |---|---|---|
-| Favorite button, summary line, last action | Everyday, top | Now |
-| Share setting (and saved-collage replay) | Everyday, Photo mix | Mix |
+| Favorite button, summary line, last action | Everyday, top | Home |
+| Share setting (and saved-collage replay) | Everyday, Photo mix | Playlist |
 | Star button (short press does pause or favorite) | Everyday, Sleep card | Display, Buttons and gestures |
 | Favorites album link and check | Setup | Albums, Favorites |
 | Stars not yet in Google | Setup | Albums, Favorites |
@@ -131,7 +131,7 @@ For the rare job and for support.
 ## Behavior to keep or change
 
 - **Deep links and bookmarks.** Old addresses use `#everyday`, `#setup` and `#debug`. Keep them working: `#everyday` opens
-  Now, `#setup` opens Albums, `#debug` opens Advanced. Add `#favorites` as a link to the Favorites heading on Albums. The
+  Home, `#setup` opens Albums, `#debug` opens Advanced. Add `#favorites` as a link to the Favorites heading on Albums. The
   tab script today assumes exactly three tabs (a fixed list of names and `% 3` in the arrow-key handler); it needs to use the
   length of the list.
 - **Links inside the page.** The health line sends the owner to "Setup" or "Debug", and some text says "in Setup". Point
@@ -139,16 +139,16 @@ For the rare job and for support.
 - **Saving.** Toggles and selects save the moment they change, as Android settings do: a short "Saved" note appears, and if
   the save fails the control goes back and says why. Number, time and text fields (seconds, brightness, sleep times, the
   memories window) and the sliders keep a deliberate Save, because a half-typed value must not be saved; a slider saves when
-  released. Each page therefore has a Save bar that appears only when one of those fields has changed. Now has none. Albums
-  keeps its own buttons (Connect, Check again, Add these favorites, delete).
+  released. Each page therefore has a Save bar that appears only when one of those fields has changed. Home has none. Albums
+  keeps its own buttons (Connect, Refresh shared album, Refresh favorites album, Add these favorites, delete).
 - **Safety of the split.** Each settings group already carries a hidden marker field (`playbackSettings`, `sleepSettings`,
   `starSettings`, `holidaySettings` and so on, from the section-aware save, commit `2af4f9c`), and the server only touches
   the fields of a group whose marker is present. Splitting the one form (`displaySettings`) into two therefore does not
   reset anything, as long as each new form carries the marker of every group it contains. Step 1 adds a test that saving Display
-  leaves every Mix setting alone and the reverse.
+  leaves every Playlist setting alone and the reverse.
 - **Names.** Rename the settings in plain words: "What to show" style headings, the memories window as "How far back memories
   reach", and so on. Wording can follow after the move.
-- **The health line.** Keep it at the top of Now. On the other pages show a one-line version only when something needs
+- **The health line.** Keep it at the top of Home. On the other pages show a one-line version only when something needs
   attention.
 - **Live regions.** The page updates some parts in place by id (`favoriteSummary`, `favoriteLog`, `nowShowing`,
   `albumSummary`, `preloadStatus`, `connectionStatus`, `updateStatus` and others). Moving a block must keep its id and the
@@ -190,15 +190,14 @@ notifications or discovery are wanted; the JSON layer is what an app would use, 
 - **Branch.** The work goes on `controls-tabs`, off `development`.
 - **Auto-save** for toggles and selects; a Save bar only for typed fields and sliders (see "Saving").
 - **JSON layer** after the tabs move; **no dedicated app** for now.
+- **Tab names:** Home, Display, Playlist, Albums, Advanced, with the matching addresses.
 
 ## Open questions
 
 1. **Where does brightness live?** It is a screen setting (Display), but the owner may adjust it often and want it on Now.
-   A single slider on Now could mirror it.
-2. **Names for two tabs.** "Now", "Albums" and "Advanced" feel right. "Display" and "Mix" are the weakest; "Look" and "What
-   to show" are alternatives.
-3. **Saved collages on Albums or on Now?** They are things the owner made on the frame, so Now has a case. Albums is the
-   proposal because Now should stay a single screen.
+   A single slider on Home could mirror it.
+2. **Saved collages on Albums or on Home?** They are things the owner made on the frame, so Home has a case. Albums is the
+   proposal because Home should stay a single screen.
 
 ## Plan of work
 
@@ -207,7 +206,7 @@ notifications or discovery are wanted; the JSON layer is what an app would use, 
    including a test that saving one section never changes another.
 2. **JSON layer.** Add `/api/state`, `/api/settings/<section>` and `/api/action/<name>` with tests, and move the page's live
    refresh from picking apart HTML to rendering from the JSON. The first view is still rendered by the server.
-3. **Make the Now page fit.** Lay out the picture, the one row of buttons and the one-line album summary for a phone, and
+3. **Make the Home page fit.** Lay out the picture, the one row of buttons and the one-line album summary for a phone, and
    check it at 360 px wide.
 4. **Auto-save and wording.** Toggles and selects save on change through the settings endpoint, with the "Saved" note and
    the revert on failure; the Save bar appears only for typed fields. Rename the settings and fold the fine tuning behind

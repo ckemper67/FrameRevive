@@ -80,7 +80,7 @@ photos) and the "recent" period (6 months) as parameters.
 
 ## Previewing the "Your album" card
 
-The controls page has a "Your album" card in the Photo mix tab: the album's shape (photos, days, photos per day,
+The controls page has a "Your album" card in the Playlist tab: the album's shape (photos, days, photos per day,
 how much sits on big days), the last 1 to 24 months, each year, the memory pool for today, what the frame has
 shown so far, and what the current settings mean in time ("a memory photo comes back about every 1.3 days"). It
 is built from `AlbumStats` (the numbers) and `AlbumCard` (the HTML), pure Kotlin with no Android types, so it
