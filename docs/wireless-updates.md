@@ -37,6 +37,22 @@ A sandboxed shell may fail to resolve the `.local` name (`DNSServiceGetAddrInfo 
 sandbox blocking mDNS, not the frame. The version shown on the page comes from `FrameWeb.VERSION`, which must
 be kept in step with `versionName`.
 
+## Installing with adb (macOS)
+
+When adb over WiFi is enabled on the frame, `tools/frame-adb.sh` installs a build without the controls link or its key:
+
+```bash
+./tools/frame-adb.sh          # installs app/build/outputs/apk/debug/app-debug.apk and checks the installed file
+./tools/frame-adb.sh other.apk
+./tools/frame-adb.sh --connect   # only start the relay and connect adb
+```
+
+- **One-time setup:** over USB, run `adb tcpip 5555`, then unplug and approve this Mac's key on the frame with a Bluetooth mouse. The setting survives sleep but not a frame restart; after a restart repeat `adb tcpip 5555` over USB.
+- **The frame's address:** put its address in `local/frame-ip` (not committed), or set `FRAME_IP`. The frame answers to `framerevive-xxxxxxxx.local` (the name shown on the controls page), which keeps working when its IP address changes. An IP address works too if the router reserves it.
+- **The relay:** on some Macs `adb connect <frame>:5555` fails with "No route to host" although ping works. `tools/adb-relay.py` forwards `127.0.0.1:5556` to the frame, only on this Mac, and the script connects adb to that. The script starts the relay when it is not running, so after a reboot nothing has to be set up again. Its log is `local/adb-relay.log`; stop it with `pkill -f adb-relay.py`.
+- **Verifying:** the app's version name does not change between builds, so the script compares the SHA-256 of the installed `base.apk` with the APK it sent and says which it is.
+- **Discovery:** the frame answers mDNS name lookups (`framerevive-xxxxxxxx.local`) but does not advertise a service, so it cannot be found by browsing, only by name. Android 10 does not advertise adb either.
+
 ## What Android 10 allows, and what it does not
 
 - A normal app cannot install silently. `PackageInstaller` requires a user action unless the caller is
