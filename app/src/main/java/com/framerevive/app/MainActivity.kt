@@ -249,8 +249,12 @@ class MainActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() { sync(); syncFavoriteAlbum(); handler.postDelayed(this, RefreshSchedule.INTERVAL_MS) }
     }
+    // A round of each size check starts every two minutes; a failed attempt is retried a few times inside the round (see [CheckSchedule]), never by waiting longer.
     private val countCheck = object : Runnable {
-        override fun run() { checkAlbumCount(); checkFavoriteCount(); handler.postDelayed(this, 120_000) }
+        override fun run() { checkAlbumCount(); handler.postDelayed(this, CheckSchedule.ROUND_MS) }
+    }
+    private val favoriteCountCheck = object : Runnable {
+        override fun run() { checkFavoriteCount(); handler.postDelayed(this, CheckSchedule.ROUND_MS) }
     }
     private val clock = object : Runnable {
         override fun run() { updateHoliday(); checkSchedule(); handler.postDelayed(this, 30_000) }
@@ -408,6 +412,7 @@ class MainActivity : Activity() {
         // whole album again at every start. The count check below still starts a read at once when the album has changed.
         handler.postDelayed(refresh, RefreshSchedule.firstDelay(System.currentTimeMillis(), prefs.getLong("lastSuccessfulSync", 0L), photos.isNotEmpty()))
         handler.postDelayed(countCheck, 120_000)
+        handler.postDelayed(favoriteCountCheck, 120_000)
         handler.post(clock)
     }
 
@@ -538,35 +543,36 @@ class MainActivity : Activity() {
         chooser.load(cycle.playlist, photosByRecency.take(PlaybackEngine.RECENT_COLLAGE_POOL).map { it.id }.toSet(), cycle.excluded)
         preloader.clear()
     }
+    private val checkRound by lazy { CheckRound(network = { network.execute(it) }, later = { ms, job -> handler.postDelayed(job, ms) }) }
+
     private fun checkAlbumCount() {
         if (closed || !active || sleeping || sharedLink.isBlank() || syncing.get() || !checkingCount.compareAndSet(false, true)) return
         val source = sharedLink
-        network.execute {
-            try {
-                val count = PrivatePhotosClient(this, anonymous = true).sharedCount(source)
-                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1)
-                    .remove("lastCountError").apply()
+        checkRound.start(
+            stillWanted = { !closed && active && !sleeping && sharedLink == source && !syncing.get() },
+            work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
+            onSuccess = { count ->
+                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).remove("lastCountError").apply()
                 handler.post {
                     if (!closed && active && !sleeping && sharedLink == source && count != null && count != prefs.getInt("fullAlbumCount", photos.size)) sync()
                 }
-            } catch (e: Exception) {
-                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply()
-            } finally { checkingCount.set(false) }
-        }
+            },
+            onGiveUp = { e -> prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply() },
+            finished = { checkingCount.set(false) })
     }
     /** The same cheap size check for the favorites album: a changed size starts a read of it, so a photo added there shows up within minutes. */
     private fun checkFavoriteCount() {
         if (closed || !active || sleeping || favoriteAlbumLink.isBlank() || syncingFavorites.get() || !checkingFavoriteCount.compareAndSet(false, true)) return
         val source = favoriteAlbumLink
-        network.execute {
-            try {
-                val count = PrivatePhotosClient(this, anonymous = true).sharedCount(source)
+        checkRound.start(
+            stillWanted = { !closed && active && !sleeping && favoriteAlbumLink == source && !syncingFavorites.get() },
+            work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
+            onSuccess = { count ->
                 prefs.edit().putLong("lastFavoriteCountCheck", System.currentTimeMillis()).apply()
                 handler.post { if (!closed && active && !sleeping && favoriteAlbumLink == source && count != null && count != favoriteAlbumCount) syncFavoriteAlbum() }
-            } catch (_: Exception) {
-                // The hourly read still runs; a failed check changes nothing.
-            } finally { checkingFavoriteCount.set(false) }
-        }
+            },
+            onGiveUp = { }, // The hourly read still runs; the next round is two minutes away whatever happens here.
+            finished = { checkingFavoriteCount.set(false) })
     }
     private fun hideControls() { controlsUntil = 0; controls.visibility = View.GONE; handler.removeCallbacks(hide) }
     private fun showControls() { controlsUntil = android.os.SystemClock.uptimeMillis() + 30_000; controls.visibility = View.VISIBLE; handler.removeCallbacks(hide); handler.postDelayed(hide, 30_000) }

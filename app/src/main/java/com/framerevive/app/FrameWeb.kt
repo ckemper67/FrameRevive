@@ -140,6 +140,7 @@ $script</script></body></html>""".trimIndent()
       return a.favoriteAlbumTitle+': '+a.photos+' photos, '+a.live+' shown as favorites'+(a.vetoedHere>0?', '+a.vetoedHere+' un-starred here and hidden':'')
         +(a.hidden>0?', '+a.hidden+' copies in the main album hidden so nothing shows twice.':'.')+(a.favoriteAlbumNote?' '+a.favoriteAlbumNote:'');}
     function favoriteAlbumStatusText(s){const a=s.favorites.album;return 'Last read: '+formatTime(a?a.lastFavoriteSync:null,s.zoneId)+". The frame checks this album's size every two minutes and reads it again when it changes.";}
+    function retryDelay(failures){return Math.min(120000,5000*Math.pow(2,Math.max(1,failures)-1));}
     function sectionOf(sections,name){for(const k in sections){const sp=sections[k];if(sp.fields.indexOf(name)>=0||sp.prefixes.some(p=>name.indexOf(p)===0))return k;}return null;}
     function sectionFieldNames(spec,settings){const names=spec.fields.slice();for(const k in settings)if(spec.prefixes.some(p=>k.indexOf(p)===0)&&names.indexOf(k)<0)names.push(k);return names;}
     function autosaveBody(spec,settings,changed,value){const body=new URLSearchParams();
@@ -165,9 +166,10 @@ $script</script></body></html>""".trimIndent()
     function busy(button,on){button.disabled=on;button.setAttribute('aria-busy',String(on));}
     let frameState=JSON.parse(document.getElementById('frameState').textContent);
     function setHtml(el,html){if(el&&el._html!==html){el.innerHTML=html;el._html=html;}}
-    function loadNow(){const box=document.getElementById('nowShowing'),img=box&&box.querySelector('img'),stamp=box&&box.dataset.shown;if(!img||!(Number(stamp)>0)||img.dataset.stamp===stamp)return;img.dataset.stamp=stamp;
+    let imageFailures=0,imageRetryAt=0;
+    function loadNow(){const box=document.getElementById('nowShowing'),img=box&&box.querySelector('img'),stamp=box&&box.dataset.shown;if(!img||!(Number(stamp)>0)||img.dataset.stamp===stamp||Date.now()<imageRetryAt)return;img.dataset.stamp=stamp;
       const q=new URLSearchParams({key:new URLSearchParams(location.search).get('key')||'',image:'current',shown:stamp});
-      fetch('?'+q,{cache:'no-store'}).then(r=>r.ok?r.blob():null).then(b=>{if(!b||box.dataset.shown!==stamp)return;const old=img.src;img.src=URL.createObjectURL(b);if(old.startsWith('blob:'))URL.revokeObjectURL(old);img.style.visibility='visible';}).catch(()=>{img.dataset.stamp='';});}
+      fetch('?'+q,{cache:'no-store'}).then(r=>r.ok?r.blob():null).then(b=>{if(!b||box.dataset.shown!==stamp)return;const old=img.src;img.src=URL.createObjectURL(b);if(old.startsWith('blob:'))URL.revokeObjectURL(old);img.style.visibility='visible';imageFailures=0;}).catch(()=>{img.dataset.stamp='';imageFailures+=1;imageRetryAt=Date.now()+retryDelay(imageFailures);});}
     function openTile(event){const box=document.getElementById('nowShowing'),img=box&&box.querySelector('img');if(!img||!img.naturalWidth||!frameState)return;
       const r=img.getBoundingClientRect(),k=Math.min(r.width/img.naturalWidth,r.height/img.naturalHeight),w=img.naturalWidth*k,h=img.naturalHeight*k;
       const x=(event.clientX-r.left-(r.width-w)/2)/w,y=(event.clientY-r.top-(r.height-h)/2)/h;if(x<0||x>1||y<0||y>1)return;
@@ -236,11 +238,19 @@ $script</script></body></html>""".trimIndent()
       updateSaveBars();
       clearTimeout(timer);timer=setTimeout(poll,frameState.health.busy?4000:(frameState.now.photoLoading?2000:15000));
     }
-    async function poll(){try{await updateStatus();}catch(error){say('Connection interrupted. Retrying automatically…');timer=setTimeout(poll,5000);}}
+    let failures=0;
+    async function poll(){
+      if(document.hidden)return;
+      if(navigator.onLine===false){say('You are offline. The page reconnects when your connection returns.',true);return;}
+      try{await updateStatus();if(failures>0){failures=0;say('Reconnected.');}}
+      catch(error){failures+=1;const wait=retryDelay(failures);say('Connection interrupted. Trying again in '+(wait>=60000?Math.round(wait/60000)+' min':Math.round(wait/1000)+' s')+'.');clearTimeout(timer);timer=setTimeout(poll,wait);}
+    }
+    window.addEventListener('online',()=>{failures=0;clearTimeout(timer);poll();});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden){clearTimeout(timer);poll();}});
     async function send(body,button){
       if(sending)return;sending=true;busy(button,true);clearTimeout(timer);say('Sending…',true);
       try{const response=await fetch(location.href,{method:'POST',body,cache:'no-store'});if(!response.ok)throw new Error('Request rejected');const reply=new DOMParser().parseFromString(await response.text(),'text/html');say(reply.querySelector('p')?.textContent||'Request received.');await updateStatus();clearTimeout(timer);timer=setTimeout(poll,1500);}
-      catch(error){say('Could not confirm the request. Check your connection before retrying.');timer=setTimeout(poll,5000);}
+      catch(error){say('Could not confirm the request. Check your connection before retrying.');failures+=1;clearTimeout(timer);timer=setTimeout(poll,retryDelay(failures));}
       finally{sending=false;busy(button,false);}
     }
     document.addEventListener('submit',event=>{event.preventDefault();const button=event.submitter;if(!button)return;const body=new URLSearchParams(new FormData(event.target));body.set(button.name,button.value);send(body,button);});
@@ -248,7 +258,7 @@ $script</script></body></html>""".trimIndent()
       if(sending)return;const file=document.getElementById('apkFile').files[0];if(!file||!file.name.toLowerCase().endsWith('.apk')||file.size<1||file.size>41943040){say('Choose a FrameRevive APK no larger than 40 MiB.');return;}
       sending=true;busy(this,true);clearTimeout(timer);say('Uploading APK… Keep this page open.',true);
       try{const endpoint=new URL(location.href);endpoint.searchParams.set('action','uploadApk');const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/vnd.android.package-archive'},body:file,cache:'no-store'});if(!response.ok)throw new Error('Upload rejected');const reply=new DOMParser().parseFromString(await response.text(),'text/html');say(reply.querySelector('p')?.textContent||'Upload finished. Check update status.');await updateStatus();}
-      catch(error){say('Upload interrupted. Check update status before trying again.');timer=setTimeout(poll,5000);}
+      catch(error){say('Upload interrupted. Check update status before trying again.');failures+=1;clearTimeout(timer);timer=setTimeout(poll,retryDelay(failures));}
       finally{sending=false;busy(this,false);}
     });
     document.getElementById('copyDiagnostics').addEventListener('click',async()=>{

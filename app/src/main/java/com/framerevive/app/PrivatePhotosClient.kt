@@ -71,14 +71,21 @@ class PrivatePhotosClient(private val context: Context, private val anonymous: B
         (url.host == "photos.google.com" || (anonymous && url.host == "photos.app.goo.gl") || url.host == "photos.fife.usercontent.google.com" || url.host.endsWith(".googleusercontent.com"))
 
     // Manual redirects ensure credentials are never forwarded to a different host.
-    fun request(address: String, body: String? = null, image: Boolean = false): ByteArray {
+    fun request(address: String, body: String? = null, image: Boolean = false, quick: Boolean = false): ByteArray {
         var url = URL(address)
+        val deadline = System.currentTimeMillis() + CheckSchedule.ATTEMPT_MS  // only used by a quick request
         for (redirect in 0..5) {
             require(allowed(url)) { "Google sign-in needs renewal, or the image service changed." }
             val connection = url.openConnection() as HttpURLConnection
             try {
-                connection.connectTimeout = if (image) 8000 else 25000
-                connection.readTimeout = if (image) 12000 else 35000
+                if (quick) {
+                    // A size check is one small request that comes round again in two minutes: give it a short time in all, redirects included.
+                    val (connect, read) = CheckSchedule.requestTimeouts(deadline - System.currentTimeMillis()) ?: throw java.net.SocketTimeoutException("The check took too long.")
+                    connection.connectTimeout = connect; connection.readTimeout = read
+                } else {
+                    connection.connectTimeout = if (image) 8000 else 25000
+                    connection.readTimeout = if (image) 12000 else 35000
+                }
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("User-Agent", "Mozilla/5.0")
                 val cookie = if (anonymous) "" else header(url)
@@ -217,14 +224,14 @@ class PrivatePhotosClient(private val context: Context, private val anonymous: B
         return photos.values.toList()
     }
 
-    private fun sharedPage(link: String): Pair<JSONArray, String> {
+    private fun sharedPage(link: String, quick: Boolean = false): Pair<JSONArray, String> {
         check(anonymous)
         val supplied = URL(link)
         require(supplied.protocol == "https" && supplied.port == -1 && supplied.userInfo == null &&
             (supplied.host == "photos.app.goo.gl" || (supplied.host == "photos.google.com" && supplied.path.startsWith("/share/")))) {
             "Use a Google Photos shared album link."
         }
-        val html = String(request(link), Charsets.UTF_8)
+        val html = String(request(link, quick = quick), Charsets.UTF_8)
         val resolved = URL(lastAddress)
         require(resolved.host == "photos.google.com" && resolved.path.startsWith("/share/")) { "The link did not open a shared album." }
         sourcePath = resolved.path
@@ -246,7 +253,7 @@ class PrivatePhotosClient(private val context: Context, private val anonymous: B
     }
 
     /** Only the public initial page, not the complete paginated photo index. */
-    fun sharedCount(link: String): Int? = sharedPage(link).first.getJSONArray(3).optInt(21, -1).takeIf { it >= 0 }
+    fun sharedCount(link: String): Int? = sharedPage(link, quick = true).first.getJSONArray(3).optInt(21, -1).takeIf { it >= 0 }
 
     /** What opens this album's photos in Google Photos. One small request: the album's own page, not its photo list. */
     fun shareFor(link: String): ShareLink {
