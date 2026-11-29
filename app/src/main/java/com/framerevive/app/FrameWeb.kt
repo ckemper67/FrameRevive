@@ -79,6 +79,8 @@ $script</script></body></html>""".trimIndent()
     internal val viewScript = """
     function esc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
     function formatTime(ms,zone){if(ms==null)return 'Not yet';try{return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium',timeZone:zone}).format(new Date(ms));}catch(e){return new Date(ms).toLocaleString();}}
+    function formatShort(ms,zone,nowMs){if(ms==null)return 'not yet';try{const day=t=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t));
+      return new Intl.DateTimeFormat(undefined,day(ms)===day(nowMs)?{timeStyle:'short',timeZone:zone}:{dateStyle:'medium',timeStyle:'short',timeZone:zone}).format(new Date(ms));}catch(e){return new Date(ms).toLocaleString();}}
     function formatDay(epochDay){return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeZone:'UTC'}).format(new Date(epochDay*86400000));}
     function returnInterval(days){if(days<1.5)return 'about every day';if(days<14)return 'about every '+Math.round(days)+' days';if(days<60)return 'about every '+Math.round(days/7)+' weeks';return 'about every '+Math.round(days/30)+' months';}
     function favoriteSummaryText(s){const f=s.favorites,n=f.count;
@@ -89,21 +91,21 @@ $script</script></body></html>""".trimIndent()
       return head+' About '+Math.max(1,Math.round(f.perDay))+' a day; each one comes back '+returnInterval(f.returnDays)+'.';}
     function favoriteLogText(s){const f=s.favorites;if(f.countingSinceEpochDay==null)return 'No favorite has been shown since counting began.';
       return 'Favorites shown: '+f.shownToday+' today, '+f.shownLast7+' in the last 7 days, '+f.shownTotal+' since '+formatDay(f.countingSinceEpochDay)+' ('+f.distinctShown+' different ones).';}
-    function captionText(s){const n=s.now,kind=n.collage?'Collage':n.pair?'Pair':'',star=n.starred?' ★':'';
+    function captionText(s){const n=s.now,kind=n.collage?'Collage':n.pair?'Pair':'',star=n.starred?' \u2605':'';
       const text=(kind===''?n.caption:n.caption===''?kind:kind+', '+n.caption)+star;return text===''?'':'Now showing: '+text;}
     function healthView(s){const h=s.health,a=s.album,attention=!!(a.lastSyncError||a.lastCountError);
       const title=h.needsSetup?'No album connected':attention?'Connection needs attention':h.syncing?'Refreshing your album':'Working normally';
       const detail=h.needsSetup?'Connect an album on the Albums tab to get started.':attention?'Your saved photos can keep playing. Check Advanced for details.':h.syncing?'The slideshow keeps playing while your album updates.':'Album connected. Automatic checks enabled.';
-      const link=h.needsSetup?"<a class='text-link' href='#albums'>Open Albums ↗</a>":attention?"<a class='text-link' href='#advanced'>View details ↗</a>":'';
+      const link=h.needsSetup?"<a class='text-link' href='#albums'>Open Albums \u2197</a>":attention?"<a class='text-link' href='#advanced'>View details \u2197</a>":'';
       return {tone:h.needsSetup||attention?'attention':'healthy',html:'<span class="status-dot" aria-hidden="true"></span><div><strong>'+title+'</strong><p>'+detail+'</p></div>'+link};}
-    function albumLineHtml(s){const a=s.album;return '<a href="#albums">'+esc(a.title)+'</a> · '+a.photoCount+' photos · '+a.pending+' waiting · refreshed '+formatTime(a.lastSuccessfulSync,s.zoneId);}
+    function albumLineHtml(s){const a=s.album;return '<a href="#albums">'+esc(a.title)+'</a> \u00b7 '+a.photoCount+' photos \u00b7 '+a.pending+' waiting'+(a.lastCountCheck==null?'':' \u00b7 checked '+formatShort(a.lastCountCheck,s.zoneId,s.timeMs))+' \u00b7 refreshed '+formatShort(a.lastSuccessfulSync,s.zoneId,s.timeMs);}
     function playbackHtml(s){const n=s.now,fav=n.slideFavorite;
       return '<form method="post" class="playback-actions" style="margin-top:14px;padding-top:0;border-top:0">'
-        +'<button name="action" value="previous" class="secondary" aria-label="Previous photo"><span aria-hidden="true">←</span> Previous</button>'
+        +'<button name="action" value="previous" class="secondary" aria-label="Previous photo"><span aria-hidden="true">\u2190</span> Previous</button>'
         +'<button name="action" value="'+(n.playbackPaused?'resume':'pause')+'" class="secondary">'+(n.playbackPaused?'Resume':'Pause')+'</button>'
-        +'<button name="action" value="next" class="primary" aria-label="Next photo">Next <span aria-hidden="true">→</span></button>'
+        +'<button name="action" value="next" class="primary" aria-label="Next photo">Next <span aria-hidden="true">\u2192</span></button>'
         +'<button name="action" value="favorite" class="secondary" aria-label="'+(fav?'Remove from favorites':'Favorite this photo')+'"><span aria-hidden="true">'+(fav?'&#9733;':'&#9734;')+'</span> '+(fav?'Unfavorite':'Favorite')+'</button></form>'
-        +'<p class="muted">Playback: <strong>'+(n.playbackPaused?'Paused':'Playing')+'</strong>'+(n.photoLoading?' · Loading photo…':'')+'</p>';}
+        +'<p class="muted">Playback: <strong>'+(n.playbackPaused?'Paused':'Playing')+'</strong>'+(n.photoLoading?' \u00b7 Loading photo\u2026':'')+'</p>';}
     """.trimIndent()
 
     private val style = """

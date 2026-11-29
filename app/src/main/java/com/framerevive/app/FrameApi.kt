@@ -199,7 +199,7 @@ object FrameApi {
             c == '\r' -> append("\\r")
             c == '\t' -> append("\\t")
             c == '<' || c == '>' || c == '&' -> append("\\u%04x".format(c.code))
-            c < ' ' || c == ' ' || c == ' ' -> append("\\u%04x".format(c.code))
+            c < ' ' || c == '\u2028' || c == '\u2029' -> append("\\u%04x".format(c.code))
             else -> append(c)
         }
         append('"')
