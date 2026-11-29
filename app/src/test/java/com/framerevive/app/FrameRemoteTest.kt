@@ -142,4 +142,44 @@ class FrameRemoteTest {
             }
         } finally { s.close() }
     }
+
+    private fun rawRequest(server: FrameRemote, method: String, path: String, body: String = "", origin: String? = null): String =
+        ManagementTlsFixture.connect(server.port).use { socket ->
+            socket.soTimeout = 3000
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val header = buildString {
+                append("$method $path HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n")
+                if (origin != null) append("Origin: $origin\r\n")
+                append("Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+            }
+            socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
+            String(socket.getInputStream().readBytes(), Charsets.UTF_8)
+        }
+
+    @Test fun theJsonInterfaceNeedsTheKeyAnswersInJsonAndIsNotThePage() {
+        val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(),
+            api = { method, route, fields -> calls += "$method $route ${fields.toSortedMap()}"; 200 to "{\"ok\":true,\"message\":\"hi\"}" }).use { s ->
+            assertTrue(rawRequest(s, "GET", "/api/state").startsWith("HTTP/1.1 403")); assertTrue(rawRequest(s, "GET", "/api/state?key=wrong").startsWith("HTTP/1.1 403"))
+            assertTrue("nothing ran without the key", calls.isEmpty())
+            val state = rawRequest(s, "GET", "/api/state?key=api-key")
+            assertTrue(state.startsWith("HTTP/1.1 200")); assertTrue(state.contains("Content-Type: application/json")); assertTrue(state.contains("X-Content-Type-Options: nosniff"))
+            assertTrue(state.endsWith("{\"ok\":true,\"message\":\"hi\"}")); assertFalse(state.contains("page"))
+            assertTrue(rawRequest(s, "POST", "/api/action/next?key=api-key").contains("\"ok\":true"))
+            assertTrue(rawRequest(s, "POST", "/api/settings/ambient?key=api-key", "ambient=on").contains("\"ok\":true"))
+            assertEquals(listOf("GET state {}", "POST action/next {}", "POST settings/ambient {ambient=on}"), calls.toList())
+            assertEquals("the page is still served for the plain address", "page", rawRequest(s, "GET", "/?key=api-key").substringAfter("\r\n\r\n"))
+        }
+    }
+
+    @Test fun aCrossOriginApiWriteIsRejectedAndWithoutAnApiTheRouteIsAJson404() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener(), api = { _, _, _ -> calls.incrementAndGet(); 200 to "{}" }).use { s ->
+            assertTrue(rawRequest(s, "POST", "/api/action/next?key=api-key", origin = "http://evil.example").startsWith("HTTP/1.1 403")); assertEquals(0, calls.get())
+        }
+        FrameRemote("api-key", { "page" }, { "saved" }, ManagementTlsFixture.listener()).use { s ->
+            val reply = rawRequest(s, "GET", "/api/state?key=api-key")
+            assertTrue(reply.startsWith("HTTP/1.1 404")); assertTrue(reply.contains("application/json")); assertFalse(reply.contains("page"))
+        }
+    }
 }

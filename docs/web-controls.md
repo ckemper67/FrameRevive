@@ -19,3 +19,15 @@ The normal photo mix alternates the 300 newest photos by capture time with previ
 Display has a **Gentle transitions** switch, enabled by default. The complete photo and blurred background crossfade together over 0.6 seconds once the next image is ready. It applies to collages and manual navigation too. Pause ends the fade on the selected image. Rapid navigation replaces the unfinished fade instead of queuing animations. Android animation settings can shorten or disable the effect.
 
 Signed-in session import, renewal and the signed-in album picker are retired in 0.5.23. Existing saved-session albums display a migration notice; playback and refresh remain temporarily available using the existing encrypted session. Shared-link users do not see that notice.
+
+## JSON interface
+
+The page's data is also available as JSON, at the same HTTPS address and with the same private key (`?key=...`):
+
+- `GET /api/state` returns the frame's state as data: numbers, booleans, ids and times, with no worded text. Times are milliseconds since 1970 and are `null` when the event has not happened.
+- `POST /api/settings/<section>` saves one settings section: `playback`, `brightness`, `ambient`, `background`, `transition`, `date`, `pair`, `sleep`, `gesture`, `star`, `holiday` or `mix`. Send the whole section, form-encoded as the page's forms do (a checkbox is on when its field is present). A request that leaves out a required field is refused, so a partial post cannot reset a setting.
+- `POST /api/action/<name>` runs an action: `next`, `previous`, `pause`, `resume`, `favorite`, `refresh`, `sharedAlbum`, `favoritesAlbum`, `checkFavoritesAlbum`, `deleteCollage`, `importFavorites`, `previewCollage`, `allowInstalls`, `installApk`, `discardApk` or `releaseOwner`.
+- Replies are `{"ok":true,"message":"..."}` or `{"ok":false,"message":"..."}`, with a 400 status when a save or action fails.
+
+Names in the state are the app's own: the stored preference key (`lastSuccessfulSync`, `playbackPaused`, `nextWAKE`), otherwise the form field, flag or state key the page uses (`photoCount`, `slideFavorite`), otherwise the name in the code (`deckMs`, `collagesChosen`). The state never includes the controls address, the album's own link, the certificate fingerprint, the favorites backup or the lists of starred photos and saved collages. The one address it carries is the Google Photos page of each photo on screen (`photoTiles`), which includes its album's share key, as the page's own picture links do; treat the state like the page.
+

@@ -131,5 +131,7 @@ class FrameUpdater(private val activity: Activity) {
         check(!installing) { "Cancel the installer on the frame first." }
         staged.delete(); status = "Uploaded APK removed. Current app and settings are unchanged."; return status
     }
+    fun installAllowed(): Boolean = activity.packageManager.canRequestPackageInstalls()
+    fun hasStaged(): Boolean = staged.exists()
     fun panel(): String = "<p>${FrameRemote.escape(status)}</p><p>Android install permission: ${if (activity.packageManager.canRequestPackageInstalls()) "allowed" else "not yet allowed"}. ${if (staged.exists()) "A verified APK is staged." else "No APK staged."}</p>"
 }
