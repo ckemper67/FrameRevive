@@ -401,4 +401,3 @@ class FrameViewTest {
         assertTrue(out, out.contains("\"hiddenRequests\":0,\"hiddenScheduled\":0")); assertFalse(out, out.contains("\"shownRequests\":0"))
     }
 }
-

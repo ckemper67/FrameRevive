@@ -1,25 +1,19 @@
 package com.framerevive.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhotoLinksTest {
-    private val share = ShareLink("https://photos.google.com/share/AF1QipAlbum", "key+/=1")
-
-    @Test fun aPhotoOpensOnItsPageInTheSharedAlbumWithTheKeyEncoded() {
-        assertEquals("https://photos.google.com/share/AF1QipAlbum/photo/AF1QipPhoto-1_x?key=key%2B%2F%3D1", PhotoLinks.url(share, "AF1QipPhoto-1_x"))
-        assertEquals("a trailing slash on the album does not double up", "https://photos.google.com/share/AF1QipAlbum/photo/p?key=k",
-            PhotoLinks.url(ShareLink("https://photos.google.com/share/AF1QipAlbum/", "k"), "p"))
+    @Test fun aPhotoOpensByItsLibraryAddressWithNoAlbumKey() {
+        assertEquals("https://photos.google.com/photo/AF1QipPhoto-1_x", PhotoLinks.url("AF1QipPhoto-1_x"))
+        assertFalse("no key travels in the address", PhotoLinks.url("p")!!.contains("key"))
     }
 
-    @Test fun nothingIsBuiltForAnAddressOrIdThatDoesNotLookRight() {
-        assertNull(PhotoLinks.url(null, "p"))
-        assertNull("another site", PhotoLinks.url(ShareLink("https://evil.example/share/x", "k"), "p"))
-        assertNull("no key", PhotoLinks.url(ShareLink("https://photos.google.com/share/x", ""), "p"))
-        assertNull("an id that could change the address", PhotoLinks.url(share, "p/../../x?y=1"))
-        assertNull(PhotoLinks.url(share, ""))
+    @Test fun nothingIsBuiltForAnIdThatCouldChangeTheAddress() {
+        assertNull(PhotoLinks.url("p/../../x?y=1")); assertNull(PhotoLinks.url("")); assertNull(PhotoLinks.url("a b")); assertNull(PhotoLinks.url("p#frag"))
     }
 
     @Test fun theTilesOfACollageBecomeSharesOfThePictureAndOneLineEach() {

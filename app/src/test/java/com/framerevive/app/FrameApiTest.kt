@@ -21,8 +21,7 @@ class FrameApiTest {
     @Test fun theStateHasNoFieldForTheKeyTheLinksTheFingerprintOrTheLists() {
         val json = FrameApi.stateJson(sample())
         listOf("bookmark", "albumLink", "fingerprint", "favoritesBackup", "savedCollages", "token").forEach { assertFalse(it, json.contains(it, ignoreCase = true)) }
-        assertEquals("the share key appears only in the picture's own tile address", 1, Regex("key=").findAll(json).count())
-        assertTrue(json.indexOf("key=") > json.indexOf("\"photoTiles\""))
+        assertFalse("no album share key travels in the state", json.contains("key="))
         assertTrue("the album link is the one other address", json.contains("\"sharedLink\":\"https://photos.app.goo.gl/FixtureAlbum\""))
     }
 

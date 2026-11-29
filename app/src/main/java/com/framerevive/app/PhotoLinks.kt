@@ -15,11 +15,11 @@ object PhotoLinks {
     /** A picture's share of the width and height, from 0 to 1, and the photo it shows. */
     data class Tile(val id: String, val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-    /** The photo's page in the shared album, or null when the album or the id does not look right. */
-    fun url(share: ShareLink?, id: String): String? {
-        if (share == null || !share.valid || !ID.matches(id)) return null
-        return "${share.base.trimEnd('/')}/photo/$id?key=${URLEncoder.encode(share.key, "UTF-8")}"
-    }
+    /**
+     * The photo's page in Google Photos by its library address. It opens the picture for the signed-in account, in the browser or the Photos app, and needs no
+     * album key. (The longer address through the shared album opens the photo in a browser, but the Android Photos app takes it and shows only the album.)
+     */
+    fun url(id: String): String? = if (ID.matches(id)) "https://photos.google.com/photo/$id" else null
 
     fun whole(id: String) = listOf(Tile(id, 0f, 0f, 1f, 1f))
 
