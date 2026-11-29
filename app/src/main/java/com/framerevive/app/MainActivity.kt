@@ -396,7 +396,8 @@ class MainActivity : Activity() {
                 textSize = 13f; setPadding(20,0,0,0); setTextColor(Color.LTGRAY)
             }, LinearLayout.LayoutParams(0,-2,1f))
             controls.addView(addressPanel)
-            remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) },
+            remote = FrameRemote(token, { remotePage() }, { fields -> applyRemote(fields) }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) }, certificate = { tls.certificate.encoded },
+                onRejected = { description -> prefs.edit().putString("lastRejectedRequest", FrameDiagnostics.recent(prefs.getString("lastRejectedRequest", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $description")).apply() },
                 api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { controlsState().text["diagnostics"].orEmpty() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
                 }).let { it.status to it.json } })
@@ -1491,6 +1492,7 @@ class MainActivity : Activity() {
                 "Photos: ${photos.size}; waiting: ${priorityIds.size}",
                 "Last refresh: ${time("lastSuccessfulSync")}", "Last attempt: ${time("lastSyncAttempt")}",
                 "Last count check: ${time("lastCountCheck")}",
+                "Rejected controls requests, newest first: ${prefs.getString("lastRejectedRequest", null)?.let { "\n  " + it.lines().joinToString("\n  ") } ?: "none"}",
                 "Next album attempt: ${if (prefs.contains("nextSyncAttemptAt")) time("nextSyncAttemptAt") else "on the hourly schedule"} (${syncAttempts} consecutive failures)", "Refreshing: ${syncing.get()}",
                 "Refresh error: ${FrameDiagnostics.errorSummary(prefs.getString("lastSyncError",null))}",
                 "Count error: ${FrameDiagnostics.errorSummary(prefs.getString("lastCountError",null))}",

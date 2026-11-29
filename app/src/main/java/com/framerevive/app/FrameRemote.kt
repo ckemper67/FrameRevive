@@ -18,6 +18,10 @@ class FrameRemote(private val token: String, private val page: () -> String,
                   private val upload: ((java.io.InputStream, Int) -> String)? = null,
                   private val image: () -> ByteArray? = { null },
                   private val saved: (String) -> ByteArray? = { null },
+                  /** The frame's own certificate (public), for a phone to install and trust: GET ?cert=1 with the key. */
+                  private val certificate: () -> ByteArray? = { null },
+                  /** Told, with a description that holds no secret, about each request turned away for its key, so the owner can see what a phone sent. */
+                  private val onRejected: (String) -> Unit = {},
                   /** The JSON interface (see [FrameApi]): method, the path after "/api/" and the form fields, to a status and a JSON body. */
                   private val api: ((String, String, Map<String, String>) -> Pair<Int, String>)? = null,
                   private val headerTimeoutMs: Long = 5000, private val bodyTimeoutMs: Long = 120_000) : AutoCloseable {
@@ -85,9 +89,36 @@ class FrameRemote(private val token: String, private val page: () -> String,
         }
         check(headersComplete) { "Too many headers" }
         val target = request[1]
+        // What to record about a turned-away request: no values, only enough to see what the browser sent.
+        fun describe(why: String): String {
+            val names = target.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.joinToString(",") { it.substringBefore('=') }
+            val shown = target.substringBefore('?') + if (target.contains('?')) "?[$names]" else ""
+            return "${request[0]} $shown, $why, sec-fetch-site ${headers["sec-fetch-site"] ?: "none sent"}, user agent ${(headers["user-agent"] ?: "none").take(120)}"
+        }
         val key = target.substringAfter("?", "").split('&').firstOrNull { it.startsWith("key=") }?.substringAfter('=')
-        if (key != token) { reply(socket, 403, "Management key required."); return }
-        if (headers["sec-fetch-site"] == "cross-site") { reply(socket, 403, "Open your saved management link directly."); return }
+        // A browser asks for the icon without the key, after any page it opens. Answer it with nothing, and do not count it as a rejected request.
+        if (request[0] == "GET" && target.substringBefore('?') == "/favicon.ico") {
+            socket.getOutputStream().apply { write("HTTP/1.1 204 No Content\r\nCache-Control: max-age=86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
+            socket.shutdownOutput()
+            return
+        }
+        if (key != token) {
+            // Only what helps to diagnose: the method, the path, the names (never the values) of the query parameters, and whether a key came at all.
+            onRejected(describe("key ${if (key == null) "missing" else "wrong (length ${key.length})"}"))
+            // Say which: an address that lost its key (a scanner or browser dropped it) and a key that no longer matches need different fixes.
+            reply(socket, 403, if (key == null) "This address has no key. Open the full controls link, the one that ends in ?key=..." else "That key does not match this frame. Use its current controls link.")
+            return
+        }
+        if (headers["sec-fetch-site"] == "cross-site") {
+            // Opening the link from another app (a QR scanner, a message) reaches the frame as a cross-site page load. That one kind is let through: a GET that
+            // loads a page, which shows it only to someone who already holds the key. A script's request, an image, a frame or a form post from another site stays refused.
+            val pageLoad = request[0] == "GET" && headers["sec-fetch-mode"] == "navigate" && headers["sec-fetch-dest"] == "document"
+            if (!pageLoad) {
+                onRejected(describe("cross-site ${headers["sec-fetch-mode"] ?: "no mode"}/${headers["sec-fetch-dest"] ?: "no dest"}"))
+                reply(socket, 403, "Open your saved management link directly.")
+                return
+            }
+        }
         val origin = headers["origin"]
         if (origin != null && origin != "https://${headers["host"]}") { reply(socket, 403, "Invalid request origin."); return }
         val path = target.substringBefore('?')
@@ -108,6 +139,11 @@ class FrameRemote(private val token: String, private val page: () -> String,
                 val (status, json) = synchronized(callbacks) { checkTime(); api.invoke(request[0], path.removePrefix("/api/"), fields) }
                 replyJson(socket, status, json)
             } finally { apiTimer.cancel(false) }
+            return
+        }
+        if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("cert=1")) {
+            val bytes = certificate()
+            if (bytes == null) reply(socket, 404, "The certificate is not available.") else replyDownload(socket, bytes, "application/x-x509-ca-cert", "framerevive-controls.crt")
             return
         }
         if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("image=current")) {
@@ -153,6 +189,11 @@ class FrameRemote(private val token: String, private val page: () -> String,
     private fun replyJson(socket: Socket, code: Int, json: String) {
         val bytes = json.toByteArray(Charsets.UTF_8)
         val header = "HTTP/1.1 $code Response\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
+        socket.shutdownOutput()
+    }
+    private fun replyDownload(socket: Socket, bytes: ByteArray, type: String, name: String) {
+        val header = "HTTP/1.1 200 Response\r\nContent-Type: $type\r\nContent-Disposition: attachment; filename=\"$name\"\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         socket.getOutputStream().apply { write(header.toByteArray()); write(bytes); flush() }
         socket.shutdownOutput()
     }
