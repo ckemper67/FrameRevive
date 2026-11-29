@@ -15,7 +15,7 @@ The certificate is self-signed for the frame's own hostname, so trust is granted
 
 ## Trusting the frame on an Android phone
 
-Chrome warns that the connection is not private the first time, because the frame signs its own certificate. Check that the address is your frame's, then choose **Advanced** and **Proceed to ... (unsafe)**; that lasts while the tab is open. To stop seeing the warning, install the certificate:
+Chrome warns that the connection is not private the first time, because the frame signs its own certificate. Check that the address is your frame's, then choose **Advanced** and **Proceed to ... (unsafe)**; Chrome remembers that choice for a while and then asks again. Installing the certificate is optional; it stops the warning for good:
 
 1. On the frame, tap the slideshow with the Bluetooth mouse and read its certificate fingerprint.
 2. On the phone, open the controls page, go to Advanced, and under "HTTPS pairing & network help" tap **Download certificate**. This saves `framerevive-controls.crt`. The file comes over the connection you have not verified yet, which is why the next steps check the fingerprint before anything is trusted.
