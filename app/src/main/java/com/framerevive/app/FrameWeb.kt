@@ -44,6 +44,7 @@ object FrameWeb {
         return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#15171b"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>FrameRevive · Your frame</title><style>$style</style></head><body>
         <div class="shell"><header class="brand"><a class="brand-home" href="#home" aria-label="FrameRevive home"><span class="brand-mark" aria-hidden="true"><i></i></span><span>Frame<span class="brand-light">Revive</span></span></a><span class="version">$VERSION</span></header>
         <nav class="tabs" role="tablist" aria-label="Frame controls"><button type="button" id="tab-home" role="tab" aria-controls="home" aria-selected="true" data-tab="home">Home</button><button type="button" id="tab-display" role="tab" aria-controls="display" aria-selected="false" tabindex="-1" data-tab="display">Display</button><button type="button" id="tab-playlist" role="tab" aria-controls="playlist" aria-selected="false" tabindex="-1" data-tab="playlist">Playlist</button><button type="button" id="tab-albums" role="tab" aria-controls="albums" aria-selected="false" tabindex="-1" data-tab="albums">Albums</button><button type="button" id="tab-advanced" role="tab" aria-controls="advanced" aria-selected="false" tabindex="-1" data-tab="advanced">Advanced</button></nav>
+        <div id="staleNotice" class="soft-note" role="alert" hidden>The frame has been updated. Reload this page to keep it working. <button type="button" id="reloadPage" class="secondary">Reload page</button></div>
         <main>
         <section id="home" class="tab-panel" role="tabpanel" aria-labelledby="tab-home">
           <div class="page-heading home-heading"><h1>Frame controls</h1><p>The picture on the frame, and the buttons for it.</p></div>
@@ -141,6 +142,8 @@ $script</script></body></html>""".trimIndent()
       return a.favoriteAlbumTitle+': '+a.photos+' photos, '+a.live+' shown as favorites'+(a.vetoedHere>0?', '+a.vetoedHere+' un-starred here and hidden':'')
         +(a.hidden>0?', '+a.hidden+' copies in the main album hidden so nothing shows twice.':'.')+(a.favoriteAlbumNote?' '+a.favoriteAlbumNote:'');}
     function favoriteAlbumStatusText(s){const a=s.favorites.album;return 'Last read: '+formatTime(a?a.lastFavoriteSync:null,s.zoneId)+". The frame checks this album's size every two minutes and reads it again when it changes.";}
+    /** True when the frame reports a different build than the one that served this page; a missing id on either side is never stale. */
+    function staleBuild(pageBuild,stateBuild){return !!pageBuild&&!!stateBuild&&pageBuild!==stateBuild;}
     function retryDelay(failures){return Math.min(120000,5000*Math.pow(2,Math.max(1,failures)-1));}
     function sectionOf(sections,name){for(const k in sections){const sp=sections[k];if(sp.fields.indexOf(name)>=0||sp.prefixes.some(p=>name.indexOf(p)===0))return k;}return null;}
     function sectionFieldNames(spec,settings){const names=spec.fields.slice();for(const k in settings)if(spec.prefixes.some(p=>k.indexOf(p)===0)&&names.indexOf(k)<0)names.push(k);return names;}
@@ -173,6 +176,16 @@ $script</script></body></html>""".trimIndent()
     function busy(button,on){button.disabled=on;button.setAttribute('aria-busy',String(on));}
     let frameState=JSON.parse(document.getElementById('frameState').textContent);
     function setHtml(el,html){if(el&&el._html!==html){el.innerHTML=html;el._html=html;}}
+    const pageBuild=frameState&&frameState.build;
+    document.getElementById('reloadPage').addEventListener('click',()=>location.reload());
+    /** Reloads by itself unless the page holds unsaved typing or already reloaded in the last half minute; then it asks instead. Returns true when it reloads. */
+    function handleStale(){
+      let recent=false;try{recent=Date.now()-Number(sessionStorage.getItem('staleReload')||0)<30000;}catch(e){}
+      const typing=Array.prototype.some.call(document.querySelectorAll('.save-bar'),bar=>!bar.hidden);
+      if(typing||recent||sending){document.getElementById('staleNotice').hidden=false;return false;}
+      try{sessionStorage.setItem('staleReload',String(Date.now()));}catch(e){}
+      location.reload();return true;
+    }
     let imageFailures=0,imageRetryAt=0;
     function loadNow(){const box=document.getElementById('nowShowing'),img=box&&box.querySelector('img'),stamp=box&&box.dataset.shown;if(!img||!(Number(stamp)>0)||img.dataset.stamp===stamp||Date.now()<imageRetryAt)return;img.dataset.stamp=stamp;
       const q=new URLSearchParams({key:new URLSearchParams(location.search).get('key')||'',image:'current',shown:stamp});
@@ -240,7 +253,9 @@ $script</script></body></html>""".trimIndent()
     async function updateStatus(){
       const key=encodeURIComponent(new URLSearchParams(location.search).get('key')||'');
       const state=await fetch('/api/state?key='+key,{cache:'no-store'});if(!state.ok)throw new Error('Could not read frame status.');
-      frameState=await state.json();renderHome(frameState);renderMore(frameState);
+      frameState=await state.json();
+      if(staleBuild(pageBuild,frameState.build)&&handleStale())return;
+      renderHome(frameState);renderMore(frameState);
       if(!document.getElementById('advanced').hidden)await loadDiagnostics();
       updateSaveBars();
       clearTimeout(timer);timer=setTimeout(poll,frameState.health.busy?4000:(frameState.now.photoLoading?2000:15000));

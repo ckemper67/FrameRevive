@@ -95,13 +95,13 @@ object FrameApi {
     data class Update(val status: String, val installAllowed: Boolean, val staged: Boolean, val updateResult: String?)
     data class Snapshot(val version: String, val timeMs: Long, val zoneId: String, val zoneOffsetSeconds: Int, val health: Health, val album: Album, val now: Now,
                         val favorites: Favorites, val settings: Settings, val deck: Deck, val preload: Preload, val collages: Collages, val pairs: Pairs,
-                        val device: Device, val update: Update, val previewNote: String?)
+                        val device: Device, val update: Update, val previewNote: String?, val build: String = "")
 
     /** The snapshot as JSON. It has no field for the controls address, the certificate fingerprint, the favorites backup or the lists of starred
      *  photos and saved collages. The album's own link ([Album.sharedLink], which carries its share key, as on the page) is the one address with a key in it;
      *  the Google Photos address of each photo on screen ([Now.photoTiles]) is the library address and has none. */
     fun stateJson(s: Snapshot): String = encode(linkedMapOf(
-        "ok" to true, "version" to s.version, "timeMs" to s.timeMs, "zoneId" to s.zoneId, "zoneOffsetSeconds" to s.zoneOffsetSeconds,
+        "ok" to true, "version" to s.version, "build" to s.build, "timeMs" to s.timeMs, "zoneId" to s.zoneId, "zoneOffsetSeconds" to s.zoneOffsetSeconds,
         "health" to s.health.fields(), "album" to s.album.fields(), "now" to s.now.fields(), "favorites" to s.favorites.fields(), "settings" to s.settings.fields(),
         "deck" to s.deck.fields(), "preload" to linkedMapOf("state" to s.preload.state, "entries" to s.preload.entries.map { linkedMapOf("takenMs" to it.takenMs, "status" to it.status) }),
         "collages" to s.collages.fields(), "pairs" to s.pairs.fields(), "device" to s.device.fields(), "update" to s.update.fields(),
