@@ -18,8 +18,6 @@ object FramePower {
     const val WAKE = "com.framerevive.WAKE"
     const val SLEEP = "com.framerevive.SLEEP"
     fun record(context: Context, message: String) {
-        context.getSharedPreferences("frame-settings", Context.MODE_PRIVATE).edit()
-            .putString("lastPowerEvent", message).putLong("lastPowerEventAt", System.currentTimeMillis()).apply()
         android.util.Log.i("FrameRevivePower", message)
         EventLog.shared(context.filesDir).emit("power", "event", mapOf("message" to message))
     }

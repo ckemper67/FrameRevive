@@ -79,4 +79,25 @@ class EventLogTest {
         log.emit("slide", "shown", mapOf("photos" to listOf(mapOf("id" to "a", "mean" to 12.5f), mapOf("id" to "b", "mean" to null)), "tags" to listOf("x")))
         assertTrue(log.lines().single(), log.lines().single().endsWith("\"photos\":[{\"id\":\"a\",\"mean\":12.5},{\"id\":\"b\",\"mean\":null}],\"tags\":[\"x\"]}"))
     }
+
+    @Test fun theNewestEventOfEachKindIsKeptAndItsFieldsReadBack() {
+        val log = log()
+        log.emit("sync", "error", mapOf("message" to "old"))
+        log.emit("sync", "error", mapOf("message" to "HTTP 500: a \"quote\"\nline \\ caf\u00e9", "count" to 42))
+        log.emit("gesture", "wave", mapOf("action" to "next"))
+        val error = log.last("sync", "error")!!
+        assertEquals("HTTP 500: a \"quote\"\nline \\ caf\u00e9", error.text("message"))
+        assertEquals(42L, error.number("count")); assertEquals(2L, error.seq); assertEquals(1000L, error.t)
+        assertEquals("next", log.last("gesture", "wave")!!.text("action"))
+        assertNull(log.last("sync", "ok")); assertNull(error.text("missing")); assertNull(error.text("count"))
+    }
+
+    @Test fun theNewestEventsAreStillKnownAfterARestartAndOnlyTheNewestWins() {
+        val first = log(); first.emit("sync", "error", mapOf("message" to "before")); first.emit("sync", "ok"); first.emit("sync", "error", mapOf("message" to "after")); first.flush()
+        val second = log()
+        assertEquals("after", second.last("sync", "error")!!.text("message"))
+        assertTrue(second.last("sync", "ok")!!.seq < second.last("sync", "error")!!.seq)
+        second.emit("sync", "ok")
+        assertTrue(second.last("sync", "ok")!!.seq > second.last("sync", "error")!!.seq)
+    }
 }
