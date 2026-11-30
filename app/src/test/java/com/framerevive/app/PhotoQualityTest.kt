@@ -122,11 +122,37 @@ class PhotoQualityTest {
         assertTrue("both are dark on average: ${a.mean} ${b.mean}", a.mean < 45 && b.mean < 45)
         assertTrue("the muddy one has nothing bright: p95 ${a.p95}", a.p95 < 100); assertTrue("the skyline has lights: p95 ${b.p95}", b.p95 > 180)
         assertTrue(b.shadow > 0.85f); assertEquals(0f, a.highlight, 0f)
-        assertEquals(7, b.details().size)
+        assertEquals(PhotoQuality.DETAIL_COUNT, b.details().size)
     }
 
     @Test fun theHighlightShareCountsOnlyVeryBrightPixels() {
         val half = IntArray(width * height) { if (it % 2 == 0) 250 else 100 }
         assertEquals(0.5f, score(half).highlight, 0.01f); assertEquals(0f, score(half).shadow, 0f)
+    }
+    @Test fun aFlatScreenshotLooksUnlikeAPhotoByItsDominantLevelsAndFewColors() {
+        val shot = IntArray(width * height) { if (it % 13 == 0) 40 else 250 }
+        val rgbShot = IntArray(width * height) { if (it % 13 == 0) 0x282828 else 0xfafafa }
+        val photo = rectangles(3); val rgbPhoto = IntArray(photo.size) { (photo[it] shl 16) or (photo[(it * 7) % photo.size] shl 8) or photo[(it * 13) % photo.size] }
+        val a = PhotoQuality.measure(shot, width, height, rgbShot); val b = PhotoQuality.measure(photo, width, height, rgbPhoto)
+        assertTrue("screenshot top3 ${a.top3}", a.top3 > 0.95f); assertTrue("photo top3 ${b.top3}", b.top3 < a.top3)
+        assertTrue("screenshot colors ${a.colors}", a.colors <= 2); assertTrue("photo colors ${b.colors}", b.colors > a.colors)
+        assertEquals("grey has no colorfulness", 0f, a.colorfulness, 0.01f)
+    }
+
+    @Test fun colorfulnessSeparatesVividFromGreyAndIsZeroWithoutColorData() {
+        val grey = IntArray(width * height) { 0x808080 }
+        val vivid = IntArray(width * height) { if (it % 2 == 0) 0xff0000 else 0x0000ff }
+        val luma = IntArray(width * height) { 100 }
+        assertEquals(0f, PhotoQuality.measure(luma, width, height, grey).colorfulness, 0.01f)
+        assertTrue(PhotoQuality.measure(luma, width, height, vivid).colorfulness > 100f)
+        assertEquals(0f, PhotoQuality.measure(luma, width, height).colorfulness, 0f)
+        assertEquals(PhotoQuality.DETAIL_COUNT, score(luma).details().size)
+    }
+
+    @Test fun theCenterIsJudgedOnItsOwnSoASoftSubjectInASharpSettingIsCaught() {
+        val softCenter = IntArray(width * height) { i -> val x = i % width; val y = i / width
+            if (x in width / 4 until width * 3 / 4 && y in height / 4 until height * 3 / 4) 60 + (x + y) / 8 else if ((x + y) % 2 == 0) 20 else 230 }
+        val s = score(softCenter)
+        assertTrue("center ${s.centerSharpness} vs whole ${s.sharpness}", s.centerSharpness < s.sharpness / 4)
     }
 }

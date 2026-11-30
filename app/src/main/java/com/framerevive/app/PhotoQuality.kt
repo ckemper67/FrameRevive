@@ -11,9 +11,11 @@ package com.framerevive.app
  */
 data class PhotoScore(val sharpness: Float, val contrast: Float, val mean: Float, val clipped: Float,
                       /** The brightness (0-255) that 10% and 95% of the pixels fall below, and the shares below 20 and above 245. Recorded, not yet used to refuse a photo. */
-                      val p10: Int = 0, val p95: Int = 0, val shadow: Float = 0f, val highlight: Float = 0f) {
-    /** The numbers worth keeping beside a shown photo, in a fixed order: mean, contrast, p10, p95, shadow share, highlight share, clipped share. */
-    fun details(): FloatArray = floatArrayOf(mean, contrast, p10.toFloat(), p95.toFloat(), shadow, highlight, clipped)
+                      val p10: Int = 0, val p95: Int = 0, val shadow: Float = 0f, val highlight: Float = 0f,
+                      /** Share of the pixels held by the three most common brightness levels (high for screenshots and documents), sharpness of the middle half of the picture on its own, colorfulness (Hasler-Suesstrunk; muddy below about 12, vivid above about 25) and how many of 512 coarse colors appear. */
+                      val top3: Float = 0f, val centerSharpness: Float = 0f, val colorfulness: Float = 0f, val colors: Int = 0) {
+    /** The numbers worth keeping beside a shown photo, in a fixed order: mean, contrast, p10, p95, shadow share, highlight share, clipped share, top-3 level share, center sharpness, colorfulness, color count. */
+    fun details(): FloatArray = floatArrayOf(mean, contrast, p10.toFloat(), p95.toFloat(), shadow, highlight, clipped, top3, centerSharpness, colorfulness, colors.toFloat())
 
     /** Anything plainly unusable: black, blown out, or flat. Blur is judged separately, against the album. */
     val visible: Boolean
@@ -44,6 +46,8 @@ enum class Sharpness(val id: String, val fraction: Float?) {
 
 object PhotoQuality {
     const val ANALYSIS_EDGE = 256
+    /** How many numbers PhotoScore.details() holds; a photo with fewer was scored by an earlier build and is scored again. */
+    const val DETAIL_COUNT = 11
     /** Fewer scored photos than this leave the album without a usable median. */
     const val MIN_SAMPLES = 30
     /** Share of the album's median sharpness below which a photo counts as a soft shot. */
@@ -57,7 +61,7 @@ object PhotoQuality {
      * [luma] holds one 0-255 grey value per pixel, row major. Sharpness is the 4-neighbour Laplacian variance
      * normalised by the photo's own pixel variance, so it measures structure rather than brightness.
      */
-    fun measure(luma: IntArray, width: Int, height: Int): PhotoScore {
+    fun measure(luma: IntArray, width: Int, height: Int, rgb: IntArray? = null): PhotoScore {
         require(width > 2 && height > 2 && luma.size >= width * height)
         val pixels = width * height
         var sum = 0.0; var squares = 0.0; var clipped = 0
@@ -79,12 +83,39 @@ object PhotoQuality {
             val lap = 4 * luma[i] - luma[i - 1] - luma[i + 1] - luma[i - width] - luma[i + width]
             lapSum += lap; lapSquares += lap.toDouble() * lap; count++
         }
+        // The middle half on its own: a portrait with a soft background is judged by its subject.
+        var cSum = 0.0; var cSquares = 0.0; var cn = 0; var cLapSum = 0.0; var cLapSquares = 0.0
+        for (y in height / 4 until height * 3 / 4) for (x in width / 4 until width * 3 / 4) {
+            val i = y * width + x; val v = luma[i]; cSum += v; cSquares += v.toDouble() * v; cn++
+            if (y in 1 until height - 1 && x in 1 until width - 1) { val lap = 4 * luma[i] - luma[i - 1] - luma[i + 1] - luma[i - width] - luma[i + width]; cLapSum += lap; cLapSquares += lap.toDouble() * lap }
+        }
+        val centerSharpness = if (cn < 16) 0f else {
+            val cMean = cSum / cn; val cVar = (cSquares / cn - cMean * cMean).coerceAtLeast(0.0)
+            val lMean = cLapSum / cn; val lVar = (cLapSquares / cn - lMean * lMean).coerceAtLeast(0.0)
+            (lVar / (20.0 * cVar + 1.0)).toFloat()
+        }
+        val top3 = histogram.sortedDescending().take(3).sum().toFloat() / pixels
+        var colorfulness = 0f; var colors = 0
+        if (rgb != null && rgb.size >= pixels) {
+            var rgSum = 0.0; var rgSq = 0.0; var ybSum = 0.0; var ybSq = 0.0; val seen = BooleanArray(512)
+            for (i in 0 until pixels) {
+                val c = rgb[i]; val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+                val rg = (r - g).toDouble(); val yb = 0.5 * (r + g) - b
+                rgSum += rg; rgSq += rg * rg; ybSum += yb; ybSq += yb * yb
+                seen[((r shr 5) shl 6) or ((g shr 5) shl 3) or (b shr 5)] = true
+            }
+            val rgMean = rgSum / pixels; val ybMean = ybSum / pixels
+            val rgStd = kotlin.math.sqrt((rgSq / pixels - rgMean * rgMean).coerceAtLeast(0.0)); val ybStd = kotlin.math.sqrt((ybSq / pixels - ybMean * ybMean).coerceAtLeast(0.0))
+            colorfulness = (kotlin.math.sqrt(rgStd * rgStd + ybStd * ybStd) + 0.3 * kotlin.math.sqrt(rgMean * rgMean + ybMean * ybMean)).toFloat()
+            colors = seen.count { it }
+        }
         val lapMean = lapSum / count
         val lapVariance = (lapSquares / count - lapMean * lapMean).toFloat().coerceAtLeast(0f)
         // The Laplacian's coefficients sum to 20 in squared terms, so 20x the pixel variance is the value an
         // image of pure noise would reach: sharpness stays near 1 for noise and near 0 for a smooth ramp.
         return PhotoScore(lapVariance / (20f * variance + 1f), contrast, mean, clipped.toFloat() / pixels,
-            percentile(0.10), percentile(0.95), below20.toFloat() / pixels, above245.toFloat() / pixels)
+            percentile(0.10), percentile(0.95), below20.toFloat() / pixels, above245.toFloat() / pixels,
+            top3, centerSharpness, colorfulness, colors)
     }
 
     /** Stores a rejected photo without inventing a score, so the album median is not dragged down. */

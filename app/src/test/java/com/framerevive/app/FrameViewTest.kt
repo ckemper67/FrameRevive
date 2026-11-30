@@ -448,4 +448,11 @@ class FrameViewTest {
         """.trimIndent())
         assertTrue(out, out.contains("\"count\":1"))
     }
+
+    @Test fun theHomeControlsOfferAFlagButtonThatRunsTheFlagAction() {
+        val html = view(base, "v.playbackHtml(s)")
+        assertTrue(html, html.contains("<button name=\"action\" value=\"flag\""))
+        assertTrue("flag is an action the API runs", FrameApi.actions.contains("flag"))
+        assertEquals("action/flag", view(base, "v.requestsFor($sectionsLiteral, 'flag', [['action','flag']], [])[0].path"))
+    }
 }
