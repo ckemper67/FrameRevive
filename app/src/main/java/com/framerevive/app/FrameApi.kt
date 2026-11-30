@@ -192,6 +192,20 @@ object FrameApi {
         } catch (_: Exception) { error(500, "The frame could not read its state.") }
     }
 
+    /** One line for the log of changes made through the API, or null for a request that changes nothing (a read). Settings values are
+     *  logged as sent, since they are numbers, times and choices; an action logs only the names of its parameters, never a link or an import. */
+    fun logLine(method: String, route: String, fields: Map<String, String>, status: Int, json: String): String? {
+        if (method != "POST") return null
+        val parts = route.trim('/').split('/')
+        val sent = when {
+            parts.size == 2 && parts[0] == "settings" -> sections[parts[1]]?.let { spec -> fields.filterKeys { it in spec.fields || spec.prefixes.any { p -> it.startsWith(p) } }.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.take(40)}" } } ?: ""
+            parts.size == 2 && parts[0] == "action" -> fields.keys.filter { it in actionParameters }.sorted().joinToString(" ").let { if (it.isEmpty()) "" else "with $it" }
+            else -> return null
+        }
+        val reason = if (status == 200) "" else Regex("\"message\":\"((?:[^\"\\\\]|\\\\.)*)\"").find(json)?.groupValues?.get(1)?.take(80)?.let { " ($it)" }.orEmpty()
+        return "${parts[0]}/${parts[1]} $sent -> $status$reason".replace("  ", " ")
+    }
+
     /** What to tell the caller about a failed save. A refusal the handler wrote itself ("Choose 10 to 300 seconds per photo.") is passed on;
      *  anything else (a number that did not parse, a time that did not) gets the general message. */
     fun failureMessage(e: Exception): String {
