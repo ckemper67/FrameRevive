@@ -1437,6 +1437,11 @@ class MainActivity : Activity() {
     }
 
     /** The state for the JSON interface: values and ids, never worded text. The page words them. */
+    /** Changes whenever a new APK is installed, so an open controls page can tell that the frame now runs different code. */
+    private val buildId: String by lazy {
+        FrameWeb.VERSION + "/" + (runCatching { packageManager.getPackageInfo(packageName, 0).lastUpdateTime }.getOrDefault(0L))
+    }
+
     private fun apiSnapshot(): FrameApi.Snapshot {
         fun ms(key: String): Long? = prefs.getLong(key, 0).takeIf { it != 0L }
         fun note(key: String): String? = prefs.getString(key, null)?.takeIf { it.isNotBlank() }
@@ -1451,7 +1456,7 @@ class MainActivity : Activity() {
         val zone = java.time.ZoneId.systemDefault()
         val preloadOn = prefs.getBoolean("preload", true)
         return FrameApi.Snapshot(
-            version = FrameWeb.VERSION, timeMs = System.currentTimeMillis(), zoneId = zone.id, zoneOffsetSeconds = java.time.ZonedDateTime.now(zone).offset.totalSeconds,
+            version = FrameWeb.VERSION, build = buildId, timeMs = System.currentTimeMillis(), zoneId = zone.id, zoneOffsetSeconds = java.time.ZonedDateTime.now(zone).offset.totalSeconds,
             health = FrameApi.Health(needsSetup = photos.isEmpty(), legacySession = photos.isNotEmpty() && sharedLink.isBlank(), shared = sharedLink.isNotBlank(),
                 syncing = syncing.get(), busy = albumSwitching || syncing.get() || preloadEntries.any { it.status == PhotoPreloader.Status.QUEUED || it.status == PhotoPreloader.Status.LOADING },
                 setupMessage = setupMessage.takeIf { it.isNotBlank() }),

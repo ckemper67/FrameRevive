@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,staleBuild,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -334,6 +334,7 @@ class FrameViewTest {
 
     @Test fun theRetryDelayDoublesFromFiveSecondsToTwoMinutes() {
         assertEquals("5000,10000,20000,40000,80000,120000,120000", view(base, "[1,2,3,4,5,6,7].map(v.retryDelay).join(',')"))
+        assertEquals("true,false,false,false", view(base, "[v.staleBuild('a','b'),v.staleBuild('a','a'),v.staleBuild('','b'),v.staleBuild('a',undefined)].join(',')"))
         assertEquals("a count below one is treated as the first failure", "5000", view(base, "v.retryDelay(0)"))
     }
 
