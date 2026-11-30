@@ -16,5 +16,12 @@ object FrameFill {
         return 1f - fit / cover
     }
 
-    fun fills(photoW: Int, photoH: Int, screenW: Int, screenH: Int): Boolean = crop(photoW, photoH, screenW, screenH) <= MAX_CROP
+    /**
+     * Sizes are whole pixels, and a photo is judged twice: by the size in the album and by the decoded picture, which is rounded to
+     * a smaller one. A 3:4 photo sits right on the limit of a 9:16 frame, so the two can land either side of it. This much slack
+     * keeps the two verdicts the same.
+     */
+    const val ROUNDING = 0.002f
+
+    fun fills(photoW: Int, photoH: Int, screenW: Int, screenH: Int): Boolean = crop(photoW, photoH, screenW, screenH) <= MAX_CROP + ROUNDING
 }
