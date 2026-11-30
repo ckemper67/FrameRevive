@@ -258,4 +258,11 @@ class FrameRemoteTest {
             assertTrue("a refusal says why", seen.any { it.contains("cross-site cors/empty") } && seen.any { it.contains("cross-site navigate/iframe") })
         }
     }
+    @Test fun theLogDownloadsAsATextFileOnlyWithTheKey() {
+        FrameRemote("log-key", { "page" }, ManagementTlsFixture.listener(), log = { "summary\n{\"seq\":1}\n" }).use { s ->
+            val ok = rawRequest(s, "GET", "/?key=log-key&log=1")
+            assertTrue(ok, ok.startsWith("HTTP/1.1 200")); assertTrue(ok, Regex("Content-Disposition: attachment; filename=\"framerevive-log-\\d{8}-\\d{6}\\.txt\"").containsMatchIn(ok)); assertTrue(ok.endsWith("{\"seq\":1}\n"))
+            assertTrue(rawRequest(s, "GET", "/?log=1").startsWith("HTTP/1.1 403"))
+        }
+    }
 }

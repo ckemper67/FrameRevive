@@ -20,6 +20,8 @@ class FrameRemote(private val token: String, private val page: () -> String,
                   private val saved: (String) -> ByteArray? = { null },
                   /** The frame's own certificate (public), for a phone to install and trust: GET ?cert=1 with the key. */
                   private val certificate: () -> ByteArray? = { null },
+                  /** The diagnostics summary and the event log as one text file for the owner to download and send: GET ?log=1 with the key. */
+                  private val log: () -> String = { "" },
                   /** Told, with a description that holds no secret, about each request turned away for its key, so the owner can see what a phone sent. */
                   private val onRejected: (String) -> Unit = {},
                   /** The page's icon files by name (icon-192.png, icon-512.png), served without the key: a browser asks for them without one, and they are only a logo. */
@@ -151,6 +153,10 @@ class FrameRemote(private val token: String, private val page: () -> String,
         if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("cert=1")) {
             val bytes = certificate()
             if (bytes == null) reply(socket, 404, "The certificate is not available.") else replyDownload(socket, bytes, "application/x-x509-ca-cert", "framerevive-controls.crt")
+            return
+        }
+        if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("log=1")) {
+            replyDownload(socket, synchronized(callbacks) { log() }.toByteArray(Charsets.UTF_8), "text/plain; charset=utf-8", "framerevive-log-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.txt")
             return
         }
         if (request[0] == "GET" && target.substringAfter('?', "").split('&').contains("image=current")) {

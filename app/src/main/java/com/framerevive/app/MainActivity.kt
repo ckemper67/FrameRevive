@@ -117,6 +117,7 @@ class MainActivity : Activity() {
     private val pendingPlays = java.util.concurrent.atomic.AtomicInteger()
     private val historyWriter = Executors.newSingleThreadExecutor()
     @Volatile private var deckMs = 0L
+    private val events by lazy { EventLog.shared(filesDir) }
     @Volatile private var similarSkipped = 0
     /** Album-wide burst picture, refreshed on the worker with the seasonal pool. */
     @Volatile private var burstEvents = 0
@@ -265,6 +266,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         playbackPaused = prefs.getBoolean("playbackPaused", false)
+        events.emit("session", "start", mapOf("version" to runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull(), "api" to android.os.Build.VERSION.SDK_INT))
+        Thread.getDefaultUncaughtExceptionHandler().let { previous ->
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                runCatching { events.emit("error", "uncaught", mapOf("class" to error.javaClass.name, "where" to error.stackTrace.firstOrNull()?.toString(), "thread" to thread.name)); events.flush() }
+                previous?.uncaughtException(thread, error)
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
@@ -404,11 +412,12 @@ class MainActivity : Activity() {
             controls.addView(addressPanel)
             remote = FrameRemote(token, { remotePage() }, tls.listen(8765), upload = { input, length -> updater.receive(input, length) }, image = { currentImage() }, saved = { id -> savedCollages.picture(id) }, certificate = { tls.certificate.encoded },
                 icon = { name -> runCatching { assets.open(name).use { it.readBytes() } }.getOrNull() },
-                onRejected = { description -> prefs.edit().putString("lastRejectedRequest", FrameDiagnostics.recent(prefs.getString("lastRejectedRequest", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $description")).apply() },
+                log = { diagnosticsReport() + "\n\n" + events.lines().joinToString("\n") + "\n" },
+                onRejected = { description -> events.emit("api", "rejected", mapOf("what" to description)) },
                 api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { diagnosticsReport() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
                 }).also { reply -> FrameApi.logLine(method, route, fields, reply.status, reply.json)?.let { line ->
-                    prefs.edit().putString("lastApiChanges", FrameDiagnostics.recent(prefs.getString("lastApiChanges", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $line", max = 20)).apply() } }
+                    events.emit("api", "request", mapOf("what" to line)) } }
                     .let { it.status to it.json } })
         } catch (_: Exception) { status.append("\nPhone management could not start.") }
         FramePower.schedule(this)
@@ -541,6 +550,8 @@ class MainActivity : Activity() {
             playHistory, photosByRecency.ifEmpty { photos.sortedByDescending { it.takenMs } }, seasonalPhotos,
             hashes, { qualityScores[it.id] }, priorityIds, keep = sharpnessGate(), favorites = favorites.ids)
         deckMs = cycle.deckNanos/1_000_000
+        events.emit("deck", "built", mapOf("total" to photos.size, "plan" to cycle.playlist.size, "ms" to deckMs, "similarSkipped" to cycle.similarSkipped, "burstHeld" to cycle.burstHeld,
+            "sharpness" to prefs.getString("skipBlurry", null), "median" to qualityMedian(), "scored" to qualityScores.size, "withDetails" to qualityDetails.size))
         ensureSeasonal()
         similarSkipped += cycle.similarSkipped
         burstHeld = cycle.burstHeld
@@ -556,12 +567,13 @@ class MainActivity : Activity() {
             stillWanted = { !closed && active && !sleeping && sharedLink == source && !syncing.get() },
             work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
             onSuccess = { count ->
+                events.emit("sync", "count_check", mapOf("album" to "main", "observed" to count, "known" to prefs.getInt("fullAlbumCount", photos.size)))
                 prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).remove("lastCountError").apply()
                 handler.post {
                     if (!closed && active && !sleeping && sharedLink == source && count != null && count != prefs.getInt("fullAlbumCount", photos.size)) sync()
                 }
             },
-            onGiveUp = { e -> prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply() },
+            onGiveUp = { e -> events.emit("sync", "count_error", mapOf("album" to "main", "what" to FrameDiagnostics.errorSummary(safeMessage(e)))); prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply() },
             finished = { checkingCount.set(false) })
     }
     /** The same cheap size check for the favorites album: a changed size starts a read of it, so a photo added there shows up within minutes. */
@@ -815,6 +827,7 @@ class MainActivity : Activity() {
             fetchAttempts[p.id]=attempt
             fetchRetryAt[p.id]=System.currentTimeMillis()+Backoff.delayMs(attempt)
             prefs.edit().putString("lastPhotoError",safeMessage(e)).putLong("lastPhotoErrorAt",System.currentTimeMillis()).apply()
+            events.emit("error", "photo_fetch", mapOf("id" to p.id, "attempt" to attempt, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
             throw e
         }
     }
@@ -1044,6 +1057,7 @@ class MainActivity : Activity() {
                     val photo = slide.photos.first()
                     if (ensureMd5(photo) != null && duplicates.recentTwin(photo.id, { playHistory[it]?.lastShownMs }, System.currentTimeMillis()) != null) {
                         duplicateRun++; duplicatesSkipped++
+                        events.emit("slide", "skipped", mapOf("reason" to "duplicate_twin", "id" to photo.id, "run" to duplicateRun))
                         handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); showNext() } }
                         return@execute
                     }
@@ -1062,6 +1076,7 @@ class MainActivity : Activity() {
                     val d = resources.displayMetrics
                     if (!FrameFill.fills(b.width, b.height, d.widthPixels, d.heightPixels)) {
                         b.recycle(); misfitRun++
+                        events.emit("slide", "skipped", mapOf("reason" to "misfit", "id" to slide.photos.first().id, "run" to misfitRun, "w" to b.width, "h" to b.height))
                         handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); showNext() } }
                         return@execute
                     }
@@ -1091,6 +1106,11 @@ class MainActivity : Activity() {
                     multiPreview = preview; collageJpeg = full; shownAt = System.currentTimeMillis()
                     tilePanels = tiles?.first ?: emptyList(); tileScale = tiles?.second ?: 1f; tileRects = rects
                     markDisplayed(slide,fromHistory)
+                    events.emit("slide", "shown", mapOf("mode" to slide.mode.name, "fromHistory" to fromHistory, "photos" to slide.photos.map { p ->
+                        val v = qualityDetails[p.id]
+                        mapOf("id" to p.id, "day" to p.takenMs / 86_400_000L, "favorite" to (p.id in favorites.ids), "sharpness" to qualityScores[p.id],
+                            "mean" to v?.getOrNull(0), "contrast" to v?.getOrNull(1), "p10" to v?.getOrNull(2), "p95" to v?.getOrNull(3), "shadow" to v?.getOrNull(4), "highlight" to v?.getOrNull(5), "clipped" to v?.getOrNull(6))
+                    }))
                     duplicateRun = 0; misfitRun = 0
                     displayed = true; failures = 0
                     planPreloads()
@@ -1104,6 +1124,7 @@ class MainActivity : Activity() {
                     history.forget(slide)
                     failures++; status.text = "$title\n${safeMessage(e)}\nTrying another photo."
                     prefs.edit().putString("lastPhotoError", safeMessage(e)).putLong("lastPhotoErrorAt", System.currentTimeMillis()).apply()
+                    events.emit("error", "photo_show", mapOf("ids" to slide.photos.map { it.id }, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
                     if (!displayed) showControls()
                     if (e.message?.contains("HTTP 403") == true && System.currentTimeMillis() - lastPhotoRecovery > 300_000) {
                         lastPhotoRecovery = System.currentTimeMillis()
@@ -1184,6 +1205,7 @@ class MainActivity : Activity() {
                     handler.postDelayed(syncRetry, wait)
                 }
                 prefs.edit().putString("lastSyncError", safeMessage(e)).putLong("lastSyncErrorAt", System.currentTimeMillis()).apply()
+                events.emit("sync", "error", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
                 setupMessage = "Could not update album: ${safeMessage(e)}. Your previous album remains selected."
                 handler.post { if (!closed) status.text = "$title\n${safeMessage(e)}\nKeeping the last complete photo index." }
             } finally {
@@ -1330,7 +1352,7 @@ class MainActivity : Activity() {
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonLights.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonLights.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { buttonLights.touch(); if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
@@ -1362,6 +1384,7 @@ class MainActivity : Activity() {
             if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
                 val action = gestures.accept(event.keyCode, windowManager.defaultDisplay.rotation, android.os.SystemClock.elapsedRealtime())
                 if (action != 0) {
+                    events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to event.keyCode))
                     prefs.edit().putString("lastGesture",if(action > 0) "Next photo" else "Previous photo")
                         .putLong("lastGestureAt",System.currentTimeMillis()).apply()
                     // The picture slides the way the hand moved, so the wave is seen to have been read correctly.
@@ -1472,7 +1495,7 @@ class MainActivity : Activity() {
                 "Photos: ${photos.size}; waiting: ${priorityIds.size}",
                 "Last refresh: ${time("lastSuccessfulSync")}", "Last attempt: ${time("lastSyncAttempt")}",
                 "Last count check: ${time("lastCountCheck")}",
-                "Rejected controls requests, newest first: ${prefs.getString("lastRejectedRequest", null)?.let { "\n  " + it.lines().joinToString("\n  ") } ?: "none"}",
+                "Rejected controls requests, newest first: ${events.recent("api", 200).filter { it.contains("\"type\":\"rejected\"") }.take(3).let { r -> if (r.isEmpty()) "none" else r.joinToString("") { "\n  $it" } }}",
                 "Next album attempt: ${if (prefs.contains("nextSyncAttemptAt")) time("nextSyncAttemptAt") else "on the hourly schedule"} (${syncAttempts} consecutive failures)", "Refreshing: ${syncing.get()}",
                 "Refresh error: ${FrameDiagnostics.errorSummary(prefs.getString("lastSyncError",null))}",
                 "Count error: ${FrameDiagnostics.errorSummary(prefs.getString("lastCountError",null))}",

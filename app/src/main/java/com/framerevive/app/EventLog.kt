@@ -64,12 +64,26 @@ class EventLog(
         ?.substringAfter("\"seq\":")?.substringBefore(',')?.toLongOrNull() ?: 0L
 
     companion object {
+        @Volatile private var instance: EventLog? = null
+        private val writer by lazy { java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "event-log").apply { isDaemon = true } } }
+
+        /** The one log of this process, kept in [filesDir]/log and written by a background thread: every 60 seconds and whenever 30 events wait. */
+        fun shared(filesDir: File): EventLog = instance ?: synchronized(this) {
+            instance ?: EventLog(File(filesDir, "log"), onBacklog = { writer.execute { instance?.flush() } }).also {
+                instance = it
+                writer.scheduleWithFixedDelay({ it.flush() }, 60, 60, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+
         private fun encode(value: Any?): String = when (value) {
             null -> "null"
             is Boolean -> value.toString()
             is Float -> if (value.isFinite()) value.toString() else "null"
             is Double -> if (value.isFinite()) value.toString() else "null"
             is Number -> value.toString()
+            is Map<*, *> -> value.entries.joinToString(",", "{", "}") { quote(it.key.toString()) + ":" + encode(it.value) }
+            is Iterable<*> -> value.joinToString(",", "[", "]") { encode(it) }
+            is FloatArray -> value.toList().let { encode(it) }
             else -> quote(value.toString())
         }
 

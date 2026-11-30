@@ -73,4 +73,10 @@ class EventLogTest {
         val seqs = log.lines().map { Regex("\"seq\":(\\d+)").find(it)!!.groupValues[1].toInt() }
         assertEquals((1..800).toList(), seqs.sorted())
     }
+
+    @Test fun listsAndMapsAreWrittenAsJson() {
+        val log = log()
+        log.emit("slide", "shown", mapOf("photos" to listOf(mapOf("id" to "a", "mean" to 12.5f), mapOf("id" to "b", "mean" to null)), "tags" to listOf("x")))
+        assertTrue(log.lines().single(), log.lines().single().endsWith("\"photos\":[{\"id\":\"a\",\"mean\":12.5},{\"id\":\"b\",\"mean\":null}],\"tags\":[\"x\"]}"))
+    }
 }
