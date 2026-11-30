@@ -21,6 +21,7 @@ object FramePower {
         context.getSharedPreferences("frame-settings", Context.MODE_PRIVATE).edit()
             .putString("lastPowerEvent", message).putLong("lastPowerEventAt", System.currentTimeMillis()).apply()
         android.util.Log.i("FrameRevivePower", message)
+        EventLog.shared(context.filesDir).emit("power", "event", mapOf("message" to message))
     }
     fun shouldSleep(context: Context): Boolean {
         val p = context.getSharedPreferences("frame-settings", Context.MODE_PRIVATE)
