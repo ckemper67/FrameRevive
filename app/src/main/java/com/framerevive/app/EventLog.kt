@@ -26,14 +26,38 @@ class EventLog(
     private val current get() = File(dir, "events-current.jsonl")
     private val previous get() = File(dir, "events-previous.jsonl")
 
-    init { dir.mkdirs(); seq.set(lastSeq()) }
+    /** The newest event of each category and type, in memory, so the controls page can show "last gesture" or "last error" without reading files. */
+    private val latest = java.util.concurrent.ConcurrentHashMap<String, Event>()
+
+    init {
+        dir.mkdirs(); seq.set(lastSeq())
+        for (line in readLines(previous) + readLines(current)) remember(line)
+    }
+
+    /** One recorded event, with readers for its top-level fields. */
+    class Event(val line: String) {
+        val seq: Long get() = number("seq") ?: 0L
+        val t: Long get() = number("t") ?: 0L
+        fun number(name: String): Long? = raw(line, name)?.takeWhile { it == '-' || it.isDigit() }?.toLongOrNull()
+        fun text(name: String): String? = raw(line, name)?.takeIf { it.startsWith("\"") }?.let { unquote(it) }
+    }
+
+    /** The newest event of this kind, or null when none was recorded (or none is left in the capped log). */
+    fun last(cat: String, type: String): Event? = latest["$cat/$type"]
+
+    private fun remember(line: String) {
+        val cat = raw(line, "cat")?.let { unquote(it) } ?: return
+        val type = raw(line, "type")?.let { unquote(it) } ?: return
+        latest["$cat/$type"] = Event(line)
+    }
 
     /** Records one event. Values may be text, numbers, booleans or null; anything else is written as its text. */
     fun emit(cat: String, type: String, fields: Map<String, Any?> = emptyMap()) {
         val line = StringBuilder("{\"seq\":").append(seq.incrementAndGet()).append(",\"t\":").append(clock())
             .append(",\"cat\":").append(quote(cat)).append(",\"type\":").append(quote(type))
         for ((name, value) in fields) line.append(',').append(quote(name)).append(':').append(encode(value))
-        queue.offer(line.append('}').toString())
+        val text = line.append('}').toString()
+        queue.offer(text); remember(text)
         if (pending.incrementAndGet() >= flushEvery) onBacklog()
     }
 
@@ -73,6 +97,36 @@ class EventLog(
                 instance = it
                 writer.scheduleWithFixedDelay({ it.flush() }, 60, 60, java.util.concurrent.TimeUnit.SECONDS)
             }
+        }
+
+        /** The text after `"name":` in a line, up to the end of the line. Top-level names come first, and a quote inside a value is escaped, so the first match is the field. */
+        private fun raw(line: String, name: String): String? {
+            val key = "\"$name\":"
+            val at = line.indexOf(key).takeIf { it > 0 && (line[it - 1] == ',' || line[it - 1] == '{') } ?: return null
+            return line.substring(at + key.length)
+        }
+
+        /** The string that starts a [raw] value, with its escapes undone. */
+        private fun unquote(value: String): String? {
+            if (!value.startsWith("\"")) return null
+            val out = StringBuilder(); var i = 1
+            while (i < value.length) {
+                val c = value[i]
+                when {
+                    c == '"' -> return out.toString()
+                    c == '\\' && i + 1 < value.length -> {
+                        when (val n = value[i + 1]) {
+                            'n' -> out.append('\n'); 'r' -> out.append('\r'); 't' -> out.append('\t')
+                            'u' -> if (i + 5 < value.length) { out.append(value.substring(i + 2, i + 6).toIntOrNull(16)?.toChar() ?: '?'); i += 4 }
+                            else -> out.append(n)
+                        }
+                        i += 2; continue
+                    }
+                    else -> out.append(c)
+                }
+                i++
+            }
+            return null
         }
 
         private fun encode(value: Any?): String = when (value) {

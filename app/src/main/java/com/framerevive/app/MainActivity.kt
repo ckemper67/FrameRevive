@@ -270,6 +270,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         playbackPaused = prefs.getBoolean("playbackPaused", false)
+        // These now come from the event log; drop what older builds saved so there is one source.
+        prefs.edit().remove("lastSyncError").remove("lastSyncErrorAt").remove("lastCountError").remove("lastPhotoError").remove("lastPhotoErrorAt")
+            .remove("lastGesture").remove("lastGestureAt").remove("lastPowerEvent").remove("lastPowerEventAt").apply()
         events.emit("session", "start", mapOf("version" to runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull(), "api" to android.os.Build.VERSION.SDK_INT))
         Thread.getDefaultUncaughtExceptionHandler().let { previous ->
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -573,12 +576,12 @@ class MainActivity : Activity() {
             work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
             onSuccess = { count ->
                 events.emit("sync", "count_check", mapOf("album" to "main", "observed" to count, "known" to prefs.getInt("fullAlbumCount", photos.size)))
-                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).remove("lastCountError").apply()
+                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).apply()
                 handler.post {
                     if (!closed && active && !sleeping && sharedLink == source && count != null && count != prefs.getInt("fullAlbumCount", photos.size)) sync()
                 }
             },
-            onGiveUp = { e -> events.emit("sync", "count_error", mapOf("album" to "main", "what" to FrameDiagnostics.errorSummary(safeMessage(e)))); prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putString("lastCountError", safeMessage(e)).apply() },
+            onGiveUp = { e -> events.emit("sync", "count_error", mapOf("album" to "main", "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e))); prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).apply() },
             finished = { checkingCount.set(false) })
     }
     /** The same cheap size check for the favorites album: a changed size starts a read of it, so a photo added there shows up within minutes. */
@@ -831,8 +834,7 @@ class MainActivity : Activity() {
             val attempt=(fetchAttempts[p.id] ?: 0)+1
             fetchAttempts[p.id]=attempt
             fetchRetryAt[p.id]=System.currentTimeMillis()+Backoff.delayMs(attempt)
-            prefs.edit().putString("lastPhotoError",safeMessage(e)).putLong("lastPhotoErrorAt",System.currentTimeMillis()).apply()
-            events.emit("error", "photo_fetch", mapOf("id" to p.id, "attempt" to attempt, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
+            events.emit("error", "photo_fetch", mapOf("id" to p.id, "attempt" to attempt, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e), "class" to e.javaClass.simpleName))
             throw e
         }
     }
@@ -1161,8 +1163,7 @@ class MainActivity : Activity() {
                     setPhotoLoading(false)
                     history.forget(slide)
                     failures++; status.text = "$title\n${safeMessage(e)}\nTrying another photo."
-                    prefs.edit().putString("lastPhotoError", safeMessage(e)).putLong("lastPhotoErrorAt", System.currentTimeMillis()).apply()
-                    events.emit("error", "photo_show", mapOf("ids" to slide.photos.map { it.id }, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
+                    events.emit("error", "photo_show", mapOf("ids" to slide.photos.map { it.id }, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e), "class" to e.javaClass.simpleName))
                     if (!displayed) showControls()
                     if (e.message?.contains("HTTP 403") == true && System.currentTimeMillis() - lastPhotoRecovery > 300_000) {
                         lastPhotoRecovery = System.currentTimeMillis()
@@ -1205,7 +1206,8 @@ class MainActivity : Activity() {
                     .put("shareBase", shared?.share?.base.orEmpty()).put("shareKey", shared?.share?.key.orEmpty()))
                 mainShare = shared?.share
                 prefs.edit().putLong("lastSuccessfulSync", System.currentTimeMillis()).putInt("fullAlbumCount", shared?.itemCount ?: fresh.size)
-                    .remove("lastSyncError").remove("lastCountError").remove("nextSyncAttemptAt").apply()
+                    .remove("nextSyncAttemptAt").apply()
+                events.emit("sync", "ok", mapOf("photos" to fresh.size))
                 syncAttempts = 0
                 handler.removeCallbacks(syncRetry)
                 mainPhotos = fresh
@@ -1242,8 +1244,7 @@ class MainActivity : Activity() {
                     handler.removeCallbacks(syncRetry)
                     handler.postDelayed(syncRetry, wait)
                 }
-                prefs.edit().putString("lastSyncError", safeMessage(e)).putLong("lastSyncErrorAt", System.currentTimeMillis()).apply()
-                events.emit("sync", "error", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e)), "class" to e.javaClass.simpleName))
+                events.emit("sync", "error", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e), "class" to e.javaClass.simpleName))
                 setupMessage = "Could not update album: ${safeMessage(e)}. Your previous album remains selected."
                 handler.post { if (!closed) status.text = "$title\n${safeMessage(e)}\nKeeping the last complete photo index." }
             } finally {
@@ -1423,8 +1424,6 @@ class MainActivity : Activity() {
                 val action = gestures.accept(event.keyCode, windowManager.defaultDisplay.rotation, android.os.SystemClock.elapsedRealtime())
                 if (action != 0) {
                     events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to event.keyCode))
-                    prefs.edit().putString("lastGesture",if(action > 0) "Next photo" else "Previous photo")
-                        .putLong("lastGestureAt",System.currentTimeMillis()).apply()
                     // The picture slides the way the hand moved, so the wave is seen to have been read correctly.
                     // Next is a wave to the left, which moves the picture left; previous is a wave to the right.
                     waveSlide = -action.coerceIn(-1, 1); waveSlideAt = android.os.SystemClock.uptimeMillis()
@@ -1453,6 +1452,23 @@ class MainActivity : Activity() {
         FrameWeb.VERSION + "/" + (runCatching { packageManager.getPackageInfo(packageName, 0).lastUpdateTime }.getOrDefault(0L))
     }
 
+    /** The refresh error still standing: the last one, unless a refresh has succeeded since. Read from the event log, which keeps these across restarts. */
+    private fun currentSyncError(): String? {
+        val error = events.last("sync", "error") ?: return null
+        val ok = events.last("sync", "ok")
+        return if (ok != null && ok.seq > error.seq) null else error.text("message")?.takeIf { it.isNotBlank() }
+    }
+
+    /** The size-check error still standing: the last one, unless a size check or a refresh has succeeded since. */
+    private fun currentCountError(): String? {
+        val error = events.last("sync", "count_error") ?: return null
+        val newest = maxOf(events.last("sync", "count_check")?.seq ?: 0L, events.last("sync", "ok")?.seq ?: 0L)
+        return if (newest > error.seq) null else error.text("message")?.takeIf { it.isNotBlank() }
+    }
+
+    /** The newer of the last photo download error and the last photo display error. */
+    private fun lastPhotoError(): EventLog.Event? = listOfNotNull(events.last("error", "photo_fetch"), events.last("error", "photo_show")).maxByOrNull { it.seq }
+
     private fun apiSnapshot(): FrameApi.Snapshot {
         fun ms(key: String): Long? = prefs.getLong(key, 0).takeIf { it != 0L }
         fun note(key: String): String? = prefs.getString(key, null)?.takeIf { it.isNotBlank() }
@@ -1472,8 +1488,8 @@ class MainActivity : Activity() {
                 syncing = syncing.get(), busy = albumSwitching || syncing.get() || preloadEntries.any { it.status == PhotoPreloader.Status.QUEUED || it.status == PhotoPreloader.Status.LOADING },
                 setupMessage = setupMessage.takeIf { it.isNotBlank() }),
             album = FrameApi.Album(title = title, sharedLink = sharedLink.takeIf { it.isNotBlank() }, photoCount = photos.size, pending = priorityIds.size, lastSuccessfulSync = ms("lastSuccessfulSync"), lastSyncAttempt = ms("lastSyncAttempt"),
-                lastCountCheck = ms("lastCountCheck"), observedCount = prefs.getInt("observedCount", -1).takeIf { it >= 0 }, lastSyncError = note("lastSyncError"),
-                lastCountError = note("lastCountError"), lastPhotoError = note("lastPhotoError"), lastPhotoErrorAt = ms("lastPhotoErrorAt")),
+                lastCountCheck = ms("lastCountCheck"), observedCount = prefs.getInt("observedCount", -1).takeIf { it >= 0 }, lastSyncError = currentSyncError(),
+                lastCountError = currentCountError(), lastPhotoError = lastPhotoError()?.text("message"), lastPhotoErrorAt = lastPhotoError()?.t),
             now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true, starred = slide?.photos?.any { favorites.isFavorite(it.id) } == true,
                 caption = slide?.let { FrameCaption.groupedDates(it.photos).replace("\n", ", ") }.orEmpty(),
                 slideFavorite = slide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
@@ -1502,8 +1518,8 @@ class MainActivity : Activity() {
                 dates = if (slide?.collage == true) slide.photos.map { it.date().toString() }.distinct() else emptyList(),
                 collagesChosen = chooser.collagesChosen, collageSkips = chooser.collageSkips, themeFallbacks = chooser.themeFallbacks),
             pairs = FrameApi.Pairs(orientation = if (frameOrientation() == FrameOrientation.PORTRAIT) "portrait" else "landscape", maxCropPercent = (PairSelection.MAX_CROP * 100).toInt()),
-            device = FrameApi.Device(hardwareSleep = FramePower.hasScreenControl(this), deviceOwner = updater.isDeviceOwner(), lastGesture = note("lastGesture"),
-                lastGestureAt = ms("lastGestureAt"), lastPowerEvent = note("lastPowerEvent"), nextWAKE = if (prefs.contains("nextWAKE")) ms("nextWAKE") else null),
+            device = FrameApi.Device(hardwareSleep = FramePower.hasScreenControl(this), deviceOwner = updater.isDeviceOwner(), lastGesture = events.last("gesture", "wave")?.let { if (it.text("action") == "next") "Next photo" else "Previous photo" },
+                lastGestureAt = events.last("gesture", "wave")?.t, lastPowerEvent = events.last("power", "event")?.text("message"), nextWAKE = if (prefs.contains("nextWAKE")) ms("nextWAKE") else null),
             update = FrameApi.Update(status = updater.status, installAllowed = updater.installAllowed(), staged = updater.hasStaged(), updateResult = note("updateResult")),
             previewNote = note("previewNote"))
     }
@@ -1540,13 +1556,13 @@ class MainActivity : Activity() {
                 "Last count check: ${time("lastCountCheck")}",
                 "Rejected controls requests, newest first: ${events.recent("api", 200).filter { it.contains("\"type\":\"rejected\"") }.take(3).let { r -> if (r.isEmpty()) "none" else r.joinToString("") { "\n  $it" } }}",
                 "Next album attempt: ${if (prefs.contains("nextSyncAttemptAt")) time("nextSyncAttemptAt") else "on the hourly schedule"} (${syncAttempts} consecutive failures)", "Refreshing: ${syncing.get()}",
-                "Refresh error: ${FrameDiagnostics.errorSummary(prefs.getString("lastSyncError",null))}",
-                "Count error: ${FrameDiagnostics.errorSummary(prefs.getString("lastCountError",null))}",
-                "Last photo error: ${FrameDiagnostics.errorSummary(prefs.getString("lastPhotoError",null))}",
+                "Refresh error: ${FrameDiagnostics.errorSummary(currentSyncError())}",
+                "Count error: ${FrameDiagnostics.errorSummary(currentCountError())}",
+                "Last photo error: ${FrameDiagnostics.errorSummary(lastPhotoError()?.text("message"))}",
                 "Schedule enabled: ${prefs.getBoolean("schedule",false)}",
                 "Hardware sleep: ${FramePower.hasScreenControl(this)}",
                 "Gestures enabled: ${prefs.getBoolean("gestures",true)}",
-                "Last gesture: ${time("lastGestureAt")}",
+                "Last gesture: ${events.last("gesture", "wave")?.t?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) } ?: "Not yet"}",
                 "Private links and credentials omitted."
         ).joinToString("\n")
     }
