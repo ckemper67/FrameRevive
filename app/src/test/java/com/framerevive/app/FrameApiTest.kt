@@ -146,4 +146,12 @@ class FrameApiTest {
         val settings = FrameApi.stateJson(sample()).substringAfter("\"settings\":{").substringBefore("}")
         FrameApi.sections.values.flatMap { it.fields }.forEach { assertTrue("$it", settings.contains("\"$it\":")) }
     }
+
+    @Test fun theChangeLogShowsSettingsValuesAndActionParameterNamesButNeverLinksOrReads() {
+        assertEquals("settings/playback crop=on seconds=90 -> 200", FrameApi.logLine("POST", "settings/playback", mapOf("seconds" to "90", "crop" to "on", "other" to "x"), 200, "{}"))
+        assertEquals("settings/playback seconds=3 -> 400 (Choose 10 to 300 seconds per photo.)", FrameApi.logLine("POST", "settings/playback", mapOf("seconds" to "3"), 400, "{\"ok\":false,\"message\":\"Choose 10 to 300 seconds per photo.\"}"))
+        val action = FrameApi.logLine("POST", "action/sharedAlbum", mapOf("sharedLink" to "https://photos.google.com/share/SECRET"), 200, "{}")!!
+        assertEquals("action/sharedAlbum with sharedLink -> 200", action); assertFalse(action.contains("SECRET"))
+        assertNull(FrameApi.logLine("GET", "state", emptyMap(), 200, "{}"))
+    }
 }

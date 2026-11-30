@@ -405,7 +405,9 @@ class MainActivity : Activity() {
                 onRejected = { description -> prefs.edit().putString("lastRejectedRequest", FrameDiagnostics.recent(prefs.getString("lastRejectedRequest", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $description")).apply() },
                 api = { method, route, fields -> FrameApi.handle(method, route, fields, { apiSnapshot() }, diagnostics = { diagnosticsReport() }, apply = { f ->
                     try { FrameApi.Outcome(true, applyRemote(f, throwFailures = true)) } catch (e: Exception) { FrameApi.Outcome(false, FrameApi.failureMessage(e)) }
-                }).let { it.status to it.json } })
+                }).also { reply -> FrameApi.logLine(method, route, fields, reply.status, reply.json)?.let { line ->
+                    prefs.edit().putString("lastApiChanges", FrameDiagnostics.recent(prefs.getString("lastApiChanges", null), "${java.text.DateFormat.getDateTimeInstance().format(java.util.Date())} - $line", max = 20)).apply() } }
+                    .let { it.status to it.json } })
         } catch (_: Exception) { status.append("\nPhone management could not start.") }
         FramePower.schedule(this)
         // The catalog on disk is already loaded: wait out what is left of the hour since the last good read instead of reading the

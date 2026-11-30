@@ -1,0 +1,76 @@
+package com.framerevive.app
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class EventLogTest {
+    @get:Rule val folder = TemporaryFolder()
+    private fun log(segment: Long = 128 * 1024, every: Int = 30, onBacklog: () -> Unit = {}) = EventLog(File(folder.root, "log"), clock = { 1000L }, segmentBytes = segment, flushEvery = every, onBacklog = onBacklog)
+
+    @Test fun eventsComeBackOldestFirstWithSequenceNumbersAndTheirFields() {
+        val log = log()
+        log.emit("slide", "shown", mapOf("mean" to 12.5f, "favorite" to true, "id" to "abc", "scored" to null))
+        log.emit("gesture", "next")
+        assertEquals(listOf("{\"seq\":1,\"t\":1000,\"cat\":\"slide\",\"type\":\"shown\",\"mean\":12.5,\"favorite\":true,\"id\":\"abc\",\"scored\":null}",
+            "{\"seq\":2,\"t\":1000,\"cat\":\"gesture\",\"type\":\"next\"}"), log.lines())
+    }
+
+    @Test fun textIsEscapedSoTheLogStaysOneJsonObjectPerLineInPlainAscii() {
+        val log = log()
+        log.emit("error", "x", mapOf("note" to "a \"quote\"\nnew line \\ café"))
+        val line = log.lines().single()
+        assertEquals(1, line.lines().size); assertTrue(line, line.all { it.code in 0x20..0x7e })
+        assertTrue(line, line.contains("a \\\"quote\\\"\\nnew line \\\\ caf\\u00e9"))
+    }
+
+    @Test fun theLogSurvivesARestartAndKeepsCounting() {
+        val first = log(); first.emit("a", "one"); first.flush()
+        val second = log(); second.emit("a", "two")
+        val lines = second.lines()
+        assertEquals(2, lines.size); assertTrue(lines[1].startsWith("{\"seq\":2,"))
+    }
+
+    @Test fun aFullSegmentBecomesThePreviousOneAndTheOldPreviousIsDropped() {
+        val log = log(segment = 300)
+        for (i in 1..40) { log.emit("a", "e$i", mapOf("pad" to "x".repeat(20))); log.flush() }
+        val lines = log.lines()
+        assertTrue("the oldest events are gone", lines.first().contains("\"seq\":") && !lines.first().startsWith("{\"seq\":1,"))
+        assertTrue(lines.last().contains("\"type\":\"e40\""))
+        val total = File(folder.root, "log").listFiles()!!.sumOf { it.length() }
+        assertTrue("the log stays within about two segments, was $total", total < 300 * 2 + 200)
+        assertEquals("events stay in order", lines.map { Regex("\"seq\":(\\d+)").find(it)!!.groupValues[1].toInt() }.sorted(), lines.map { Regex("\"seq\":(\\d+)").find(it)!!.groupValues[1].toInt() })
+    }
+
+    @Test fun aLineCutOffByACrashIsLeftOut() {
+        val log = log(); log.emit("a", "whole"); log.flush()
+        File(folder.root, "log/events-current.jsonl").appendText("{\"seq\":2,\"t\":1000,\"cat\":\"a\",\"ty")
+        assertEquals(1, log.lines().size)
+        assertEquals("the next event continues after the last whole one", 2L, log().also { it.emit("a", "next") }.lines().last().substringAfter("\"seq\":").substringBefore(',').toLong())
+    }
+
+    @Test fun theWriterIsToldWhenEnoughEventsWaitAndNothingIsWrittenUntilItFlushes() {
+        var told = 0
+        val log = log(every = 3, onBacklog = { told++ })
+        log.emit("a", "1"); log.emit("a", "2")
+        assertEquals(0, told); assertFalse(File(folder.root, "log/events-current.jsonl").exists())
+        log.emit("a", "3"); assertEquals(1, told)
+        log.flush(); assertEquals(3, File(folder.root, "log/events-current.jsonl").readLines().size)
+    }
+
+    @Test fun recentGivesTheNewestEventsOfOneKindNewestFirst() {
+        val log = log()
+        log.emit("api", "a"); log.emit("slide", "s"); log.emit("api", "b"); log.emit("api", "c")
+        assertEquals(listOf("c", "b"), log.recent("api", 2).map { it.substringAfter("\"type\":\"").substringBefore('"') })
+    }
+
+    @Test fun manyThreadsCanEmitWithoutLosingOrDuplicatingEvents() {
+        val log = log()
+        val threads = (1..4).map { t -> Thread { repeat(200) { log.emit("a", "t$t") } } }
+        threads.forEach { it.start() }; threads.forEach { it.join() }
+        val seqs = log.lines().map { Regex("\"seq\":(\\d+)").find(it)!!.groupValues[1].toInt() }
+        assertEquals((1..800).toList(), seqs.sorted())
+    }
+}
