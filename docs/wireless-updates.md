@@ -47,7 +47,7 @@ When adb over WiFi is enabled on the frame, `tools/frame-adb.sh` installs a buil
 ./tools/frame-adb.sh --connect   # only start the relay and connect adb
 ```
 
-- **One-time setup:** over USB, run `adb tcpip 5555`, then unplug and approve this Mac's key on the frame with a Bluetooth mouse. The setting survives sleep but not a frame restart; after a restart repeat `adb tcpip 5555` over USB.
+- **One-time setup:** over USB, run `adb tcpip 5555`, then unplug and approve this Mac's key on the frame with a Bluetooth mouse. The setting survives sleep but not a frame restart; after a restart (a power outage too) repeat `adb tcpip 5555` over USB. Making it permanent with `setprop persist.adb.tcp.port 5555` is refused on this frame's firmware, and its Developer options have no network adb switch.
 - **The frame's address:** put its address in `local/frame-ip` (not committed), or set `FRAME_IP`. The frame answers to `framerevive-xxxxxxxx.local` (the name shown on the controls page), which keeps working when its IP address changes. An IP address works too if the router reserves it.
 - **The relay:** on some Macs `adb connect <frame>:5555` fails with "No route to host" although ping works. `tools/adb-relay.py` forwards `127.0.0.1:5556` to the frame, only on this Mac, and the script connects adb to that. The script starts the relay when it is not running, so after a reboot nothing has to be set up again. Its log is `local/adb-relay.log`; stop it with `pkill -f adb-relay.py`.
 - **Verifying:** the app's version name does not change between builds, so the script compares the SHA-256 of the installed `base.apk` with the APK it sent and says which it is.
