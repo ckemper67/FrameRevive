@@ -9,7 +9,12 @@ package com.framerevive.app
  * plain wall has almost no detail. The gate is therefore comparative — a photo is only dropped from collages
  * when it is far softer than the album's own median — plus unambiguous exposure and contrast rejections.
  */
-data class PhotoScore(val sharpness: Float, val contrast: Float, val mean: Float, val clipped: Float) {
+data class PhotoScore(val sharpness: Float, val contrast: Float, val mean: Float, val clipped: Float,
+                      /** The brightness (0-255) that 10% and 95% of the pixels fall below, and the shares below 20 and above 245. Recorded, not yet used to refuse a photo. */
+                      val p10: Int = 0, val p95: Int = 0, val shadow: Float = 0f, val highlight: Float = 0f) {
+    /** The numbers worth keeping beside a shown photo, in a fixed order: mean, contrast, p10, p95, shadow share, highlight share, clipped share. */
+    fun details(): FloatArray = floatArrayOf(mean, contrast, p10.toFloat(), p95.toFloat(), shadow, highlight, clipped)
+
     /** Anything plainly unusable: black, blown out, or flat. Blur is judged separately, against the album. */
     val visible: Boolean
         get() = contrast >= MIN_CONTRAST && mean in MIN_MEAN..MAX_MEAN && clipped <= MAX_CLIPPED
@@ -56,10 +61,15 @@ object PhotoQuality {
         require(width > 2 && height > 2 && luma.size >= width * height)
         val pixels = width * height
         var sum = 0.0; var squares = 0.0; var clipped = 0
+        val histogram = IntArray(256)
         for (i in 0 until pixels) {
             val v = luma[i]; sum += v; squares += v.toDouble() * v
             if (v <= 4 || v >= 251) clipped++
+            histogram[v.coerceIn(0, 255)]++
         }
+        fun percentile(share: Double): Int { var seen = 0; for (level in 0..255) { seen += histogram[level]; if (seen >= share * pixels) return level }; return 255 }
+        var below20 = 0; for (level in 0 until 20) below20 += histogram[level]
+        var above245 = 0; for (level in 246..255) above245 += histogram[level]
         val mean = (sum / pixels).toFloat()
         val variance = (squares / pixels - mean.toDouble() * mean).toFloat().coerceAtLeast(0f)
         val contrast = kotlin.math.sqrt(variance)
@@ -73,7 +83,8 @@ object PhotoQuality {
         val lapVariance = (lapSquares / count - lapMean * lapMean).toFloat().coerceAtLeast(0f)
         // The Laplacian's coefficients sum to 20 in squared terms, so 20x the pixel variance is the value an
         // image of pure noise would reach: sharpness stays near 1 for noise and near 0 for a smooth ramp.
-        return PhotoScore(lapVariance / (20f * variance + 1f), contrast, mean, clipped.toFloat() / pixels)
+        return PhotoScore(lapVariance / (20f * variance + 1f), contrast, mean, clipped.toFloat() / pixels,
+            percentile(0.10), percentile(0.95), below20.toFloat() / pixels, above245.toFloat() / pixels)
     }
 
     /** Stores a rejected photo without inventing a score, so the album median is not dragged down. */

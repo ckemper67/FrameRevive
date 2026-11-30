@@ -149,6 +149,8 @@ class MainActivity : Activity() {
     @Volatile private var mainTick = System.currentTimeMillis()
     @Volatile private var mainStall = ""
     private val qualityScores = java.util.concurrent.ConcurrentHashMap<String, Float>()
+    /** Per photo: mean, contrast, p10, p95, shadow share, highlight share, clipped share (see PhotoScore.details). Photos scored by an earlier build get them when rescored. */
+    private val qualityDetails = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
     @Volatile private var qualityDirty = false
     @Volatile private var qualityPending = 0
     @Volatile private var qualityMedianCache: Float? = null
@@ -857,6 +859,7 @@ class MainActivity : Activity() {
             val json = JSONObject(qualityFile().readText())
             val rows = json.optJSONObject("scores") ?: JSONObject()
             for (id in rows.keys()) qualityScores[id] = rows.getDouble(id).toFloat()
+            json.optJSONObject("details")?.let { d -> for (id in d.keys()) d.optJSONArray(id)?.let { a -> qualityDetails[id] = FloatArray(a.length()) { a.getDouble(it).toFloat() } } }
             qualityMedianCache = if (json.has("median")) json.getDouble("median").toFloat() else null
             qualityMedianKnown = qualityMedianCache != null
         }
@@ -868,6 +871,8 @@ class MainActivity : Activity() {
             val rows = JSONObject(); qualityScores.forEach { (id, score) -> rows.put(id, score.toDouble()) }
             val median = qualityMedian()
             val json = JSONObject().put("scores", rows)
+            val details = JSONObject(); qualityDetails.forEach { (id, v) -> details.put(id, org.json.JSONArray().apply { v.forEach { put(Math.round(it * 1000.0) / 1000.0) } }) }
+            json.put("details", details)
             if (median != null) json.put("median", median.toDouble())
             PrivatePhotosClient.writeAtomic(qualityFile(), json.toString().toByteArray(Charsets.UTF_8))
             val text = StringBuilder(hashes.size * 48)
@@ -883,7 +888,7 @@ class MainActivity : Activity() {
     /** Scores a cached photo once, from an analysis copy no larger than [PhotoQuality.ANALYSIS_EDGE]. */
     private fun ensureScored(p: FramePhoto) {
         // A photo scored by an earlier build still needs its hash, so both have to be present to skip.
-        if (qualityScores.containsKey(p.id) && hashes.containsKey(p.id)) return
+        if (qualityScores.containsKey(p.id) && hashes.containsKey(p.id) && qualityDetails.containsKey(p.id)) return
         val file = cached(p); if (!file.exists()) return
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
@@ -903,7 +908,8 @@ class MainActivity : Activity() {
                 val c = pixels[i]
                 luma[i] = ((77 * android.graphics.Color.red(c) + 150 * android.graphics.Color.green(c) + 29 * android.graphics.Color.blue(c)) shr 8)
             }
-            qualityScores[p.id] = PhotoQuality.stored(PhotoQuality.measure(luma, copy.width, copy.height))
+            val score = PhotoQuality.measure(luma, copy.width, copy.height)
+            qualityScores[p.id] = PhotoQuality.stored(score); qualityDetails[p.id] = score.details()
             // Same pixels, one extra pass: a hash that lets near-identical frames be recognised later.
             hashes[p.id] = PhotoSimilarity.dhash(luma, copy.width, copy.height)
             qualityMedianKnown = false; qualityDirty = true

@@ -115,4 +115,18 @@ class PhotoQualityTest {
         assertEquals(0.25f, Sharpness.DEFAULT.fraction!!, 0f)
         assertEquals("the original collage rule stays available", PhotoQuality.SOFT_FRACTION, Sharpness.LIGHT.fraction)
     }
+    @Test fun theBrightnessSpreadTellsAMuddyDarkPhotoFromANightSkylineWithTheSameMean() {
+        val muddy = IntArray(width * height) { 30 + (it % 7) }
+        val skyline = IntArray(width * height) { if (it % 10 == 0) 230 else 10 }
+        val a = score(muddy); val b = score(skyline)
+        assertTrue("both are dark on average: ${a.mean} ${b.mean}", a.mean < 45 && b.mean < 45)
+        assertTrue("the muddy one has nothing bright: p95 ${a.p95}", a.p95 < 100); assertTrue("the skyline has lights: p95 ${b.p95}", b.p95 > 180)
+        assertTrue(b.shadow > 0.85f); assertEquals(0f, a.highlight, 0f)
+        assertEquals(7, b.details().size)
+    }
+
+    @Test fun theHighlightShareCountsOnlyVeryBrightPixels() {
+        val half = IntArray(width * height) { if (it % 2 == 0) 250 else 100 }
+        assertEquals(0.5f, score(half).highlight, 0.01f); assertEquals(0f, score(half).shadow, 0f)
+    }
 }
