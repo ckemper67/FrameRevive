@@ -130,6 +130,8 @@ class MainActivity : Activity() {
      *  whole album costs about a third of a second on this frame and must not run while drawing. */
     @Volatile private var seasonalPhotos: List<FramePhoto> = emptyList()
     @Volatile private var seasonalKey = ""
+    /** False when the playlist was built before the past-years pool was ready (just after a start); it is rebuilt as soon as the pool is. */
+    private var builtWithSeasonal = true
     @Volatile private var seasonalRefreshFor = ""
 
     private fun seasonalKeyNow() = "${LocalDate.now()}|${prefs.getInt("memoryDays",14)}"
@@ -146,7 +148,7 @@ class MainActivity : Activity() {
             // belongs here rather than in the middle of drawing a slide.
             burstEvents = Bursts.events(photosByRecency.asReversed()).count { it.isBurst }
             seasonalKey = key
-            handler.post { if (active && !closed && playlist.size - index < 3) rebuild() }
+            handler.post { if (active && !closed && (playlist.size - index < 3 || !builtWithSeasonal)) rebuild() }
         }
     }
     @Volatile private var mainTick = System.currentTimeMillis()
@@ -287,7 +289,9 @@ class MainActivity : Activity() {
             prefs.edit().putString("cacheNaming",FrameCache.NAMING).remove("cachedIds").apply()
         }
         cachedIds.addAll(prefs.getStringSet("cachedIds",emptySet()).orEmpty())
-        Thread {
+        // Read here, before the catalog, so the first playlist already knows what was shown lately and which photos are starred.
+        val historyLoadStart = android.os.SystemClock.elapsedRealtime()
+        run {
             playHistory.putAll(PhotoDeck.load(historyFile))
             favorites.load(favoritesFile)
             savedCollages.load()
@@ -297,13 +301,8 @@ class MainActivity : Activity() {
             handler.post { if (::favoriteBadge.isInitialized) updateFavoriteBadge() }
             // The catalog may have been read before the saved stars, so seed and hide un-starred ones now.
             if (favoriteAlbum.isNotEmpty()) network.execute { applyCombined() }
-            runCatching {
-                if (hashFile.exists()) hashFile.forEachLine { line ->
-                    val at = line.indexOf('\t')
-                    if (at > 0) line.substring(at + 1).toULongOrNull(16)?.let { hashes[line.substring(0, at)] = it.toLong() }
-                }
-            }
-        }.apply { isDaemon = true; name = "play-history"; start() }
+        }
+        events.emit("session", "saved history loaded", mapOf("ms" to android.os.SystemClock.elapsedRealtime() - historyLoadStart, "history" to playHistory.size, "favorites" to favorites.ids.size))
         startWatchdog()
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         image = FramePhotoView(this).apply {
@@ -373,6 +372,10 @@ class MainActivity : Activity() {
         root.addView(night, FrameLayout.LayoutParams(-1, -1))
         if (waitingForLight()) handler.postDelayed(lightTimeout, 5_000)
         setContentView(root)
+        // Read before the catalog: reading the catalog builds the first playlist, which needs the scores and picture hashes to skip blurry, dark and similar photos.
+        val savedLoadStart = android.os.SystemClock.elapsedRealtime()
+        loadQualityScores(); loadHashes()
+        events.emit("session", "saved quality loaded", mapOf("ms" to android.os.SystemClock.elapsedRealtime() - savedLoadStart, "scored" to qualityScores.size, "hashes" to hashes.size))
         try {
             val seed = File(filesDir, "album-seed.json")
             val catalog = File(filesDir, "album.json")
@@ -383,7 +386,6 @@ class MainActivity : Activity() {
                 if (source == seed) { saveCatalog(json); seed.delete() }
                 resolveShares()
             }
-            loadQualityScores()
             status.text = "$title · ${photos.size} photos\nNewest photos + this time in past years"
         } catch (e: Exception) { status.text = "Setup needs attention: ${safeMessage(e)}" }
         try {
@@ -548,6 +550,7 @@ class MainActivity : Activity() {
 
     private fun rebuild() {
         day = LocalDate.now()
+        builtWithSeasonal = seasonalKey == seasonalKeyNow()
         val cycle = PlaybackEngine.buildCycle(photos, day, cycleSettings(),
             playHistory, photosByRecency.ifEmpty { photos.sortedByDescending { it.takenMs } }, seasonalPhotos,
             hashes, { qualityScores[it.id] }, priorityIds, keep = sharpnessGate(), favorites = favorites.ids)
@@ -869,6 +872,14 @@ class MainActivity : Activity() {
         CollageLayout.Size(bounds.outWidth,bounds.outHeight)
     }
     private fun qualityFile() = File(filesDir, "photo-quality.json")
+    private fun loadHashes() {
+        runCatching {
+            if (hashFile.exists()) hashFile.forEachLine { line ->
+                val at = line.indexOf('\t')
+                if (at > 0) line.substring(at + 1).toULongOrNull(16)?.let { hashes[line.substring(0, at)] = it.toLong() }
+            }
+        }
+    }
     private fun loadQualityScores() {
         runCatching {
             val json = JSONObject(qualityFile().readText())
