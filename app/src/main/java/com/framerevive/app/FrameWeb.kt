@@ -104,7 +104,8 @@ $script</script></body></html>""".trimIndent()
         +'<button name="action" value="previous" class="secondary" aria-label="Previous photo"><span aria-hidden="true">\u2190</span><span class="btn-text"> Previous</span></button>'
         +'<button name="action" value="'+(n.playbackPaused?'resume':'pause')+'" class="secondary">'+(n.playbackPaused?'Resume':'Pause')+'</button>'
         +'<button name="action" value="next" class="primary" aria-label="Next photo"><span class="btn-text">Next </span><span aria-hidden="true">\u2192</span></button>'
-        +'<button name="action" value="favorite" class="secondary" aria-label="'+(fav?'Remove from favorites':'Favorite this photo')+'"><span aria-hidden="true">'+(fav?'&#9733;':'&#9734;')+'</span><span class="btn-text"> '+(fav?'Unfavorite':'Favorite')+'</span></button></form>'
+        +'<button name="action" value="favorite" class="secondary" aria-label="'+(fav?'Remove from favorites':'Favorite this photo')+'"><span aria-hidden="true">'+(fav?'&#9733;':'&#9734;')+'</span><span class="btn-text"> '+(fav?'Unfavorite':'Favorite')+'</span></button>'
+        +'<button name="action" value="flag" class="quiet" aria-label="Flag this photo for the log"><span aria-hidden="true">&#9873;</span><span class="btn-text"> Flag</span></button></form>'
         +'<p class="muted">Playback: <strong>'+(n.playbackPaused?'Paused':'Playing')+'</strong>'+(n.photoLoading?' \u00b7 Loading photo\u2026':'')+'</p>';}
     function sourceText(s){const h=s.health;return h.shared?'Shared album':h.legacySession?'Saved session (deprecated)':'Not connected';}
     function albumSummaryHtml(s){const a=s.album,st=s.settings;

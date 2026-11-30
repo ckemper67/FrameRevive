@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val images = LatestPhotoExecutor()
+    /** Scores old photos in the background on a thread of its own, at low priority, so it can never displace the work that prepares a slide. */
+    private val scorer = Executors.newSingleThreadExecutor { r -> Thread(r, "photo-scorer").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
     private val cacheLock = Any()
     private val preloader by lazy { PhotoPreloader<FramePhoto>({ it.id + it.url }, { cached(it).exists() }, { p, current -> ensureCached(p,current) }, { onPhotoArrived() }) }
 
@@ -899,16 +901,19 @@ class MainActivity : Activity() {
         return qualityMedianCache
     }
     /** Scores a cached photo once, from an analysis copy no larger than [PhotoQuality.ANALYSIS_EDGE]. */
+    private val scoreTimes = LongArray(6)   // decode, scale and pixels, luma, measure, hash, photos in the batch; nanoseconds, summed
     private fun ensureScored(p: FramePhoto) {
         // A photo scored by an earlier build still needs its hash, so both have to be present to skip.
-        if (qualityScores.containsKey(p.id) && hashes.containsKey(p.id) && qualityDetails.containsKey(p.id)) return
+        if (qualityScores.containsKey(p.id) && hashes.containsKey(p.id) && (qualityDetails[p.id]?.size ?: 0) >= PhotoQuality.DETAIL_COUNT) return
         val file = cached(p); if (!file.exists()) return
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= PhotoQuality.ANALYSIS_EDGE) sample *= 2
+        var t0 = System.nanoTime()
         val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+        scoreTimes[0] += System.nanoTime() - t0; t0 = System.nanoTime()
         var small: android.graphics.Bitmap? = null
         try {
             val scale = PhotoQuality.ANALYSIS_EDGE.toFloat() / maxOf(bitmap.width, bitmap.height)
@@ -916,15 +921,23 @@ class MainActivity : Activity() {
             val copy = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true).also { small = it } else bitmap
             val pixels = IntArray(copy.width * copy.height)
             copy.getPixels(pixels, 0, copy.width, 0, 0, copy.width, copy.height)
+            scoreTimes[1] += System.nanoTime() - t0; t0 = System.nanoTime()
             val luma = IntArray(pixels.size)
             for (i in pixels.indices) {
                 val c = pixels[i]
-                luma[i] = ((77 * android.graphics.Color.red(c) + 150 * android.graphics.Color.green(c) + 29 * android.graphics.Color.blue(c)) shr 8)
+                luma[i] = ((77 * ((c shr 16) and 255) + 150 * ((c shr 8) and 255) + 29 * (c and 255)) shr 8)
             }
-            val score = PhotoQuality.measure(luma, copy.width, copy.height)
+            scoreTimes[2] += System.nanoTime() - t0; t0 = System.nanoTime()
+            val score = PhotoQuality.measure(luma, copy.width, copy.height, pixels)
+            scoreTimes[3] += System.nanoTime() - t0; t0 = System.nanoTime()
             qualityScores[p.id] = PhotoQuality.stored(score); qualityDetails[p.id] = score.details()
             // Same pixels, one extra pass: a hash that lets near-identical frames be recognised later.
             hashes[p.id] = PhotoSimilarity.dhash(luma, copy.width, copy.height)
+            scoreTimes[4] += System.nanoTime() - t0; scoreTimes[5]++
+            if (scoreTimes[5] >= 50L) synchronized(scoreTimes) { if (scoreTimes[5] >= 50L) {
+                val n = scoreTimes[5].toDouble(); fun ms(i: Int) = Math.round(scoreTimes[i] / n / 10_000.0) / 100.0
+                events.emit("score", "batch", mapOf("photos" to scoreTimes[5], "decodeMs" to ms(0), "scaleMs" to ms(1), "lumaMs" to ms(2), "measureMs" to ms(3), "hashMs" to ms(4), "copyPixels" to copy.width * copy.height))
+                scoreTimes.fill(0L) } }
             qualityMedianKnown = false; qualityDirty = true
             if (++qualityPending >= 25) flushQuality()
         } finally {
@@ -976,7 +989,17 @@ class MainActivity : Activity() {
             while(bounds.outWidth/options.inSampleSize > maxEdge || bounds.outHeight/options.inSampleSize > maxEdge) options.inSampleSize *= 2
             val decoded = BitmapFactory.decodeFile(file.path,options) ?: run { file.delete(); error("Cached image could not be decoded.") }
             decoded
-        }.also { runCatching { ensureScored(p) } }
+        }.also { if (!qualityScores.containsKey(p.id)) runCatching { ensureScored(p) } }
+    }
+    /** Scores a couple of cached photos that an earlier build scored without the newer numbers, after each slide, so the display path never waits for it. */
+    private fun backfillScores() {
+        scorer.execute {
+            var done = 0
+            for (p in photos) {
+                if (done >= 2 || closed || !active) break
+                if (p.id in cachedIds && (qualityDetails[p.id]?.size ?: 0) < PhotoQuality.DETAIL_COUNT) { runCatching { ensureScored(p) }; done++ }
+            }
+        }
     }
     private fun planPreloads() {
         if(closed || !active || sleeping || !prefs.getBoolean("preload",true)) { preloader.clear(); return }
@@ -992,6 +1015,13 @@ class MainActivity : Activity() {
             prefs.getBoolean("pairs",true),playHistory,gate,fill = prefs.getBoolean("crop",true),
             today = LocalDate.now(),memoryDays = prefs.getInt("memoryDays",14),dayIndexOverride = dayIndex(),recentPercent = prefs.getInt("recentPercent",50),recency = Recency.of(prefs.getString("recencyBias",null)),
             saved = savedCollages.list(), favoritePercent = favoriteShare().percent)
+    }
+    /** What the log records about one photo: where it is in time and what its scores were, all from memory. */
+    private fun photoTrail(p: FramePhoto): Map<String, Any?> {
+        val v = qualityDetails[p.id]
+        return mapOf("id" to p.id, "day" to p.takenMs / 86_400_000L, "favorite" to (p.id in favorites.ids), "sharpness" to qualityScores[p.id],
+            "mean" to v?.getOrNull(0), "contrast" to v?.getOrNull(1), "p10" to v?.getOrNull(2), "p95" to v?.getOrNull(3), "shadow" to v?.getOrNull(4), "highlight" to v?.getOrNull(5), "clipped" to v?.getOrNull(6),
+            "top3" to v?.getOrNull(7), "centerSharpness" to v?.getOrNull(8), "colorfulness" to v?.getOrNull(9), "colors" to v?.getOrNull(10))
     }
     private fun markDisplayed(slide:FrameSlide,fromHistory:Boolean=false) {
         lastSlide=slide; history.record(slide,fromHistory)
@@ -1106,12 +1136,9 @@ class MainActivity : Activity() {
                     multiPreview = preview; collageJpeg = full; shownAt = System.currentTimeMillis()
                     tilePanels = tiles?.first ?: emptyList(); tileScale = tiles?.second ?: 1f; tileRects = rects
                     markDisplayed(slide,fromHistory)
-                    events.emit("slide", "shown", mapOf("mode" to slide.mode.name, "fromHistory" to fromHistory, "photos" to slide.photos.map { p ->
-                        val v = qualityDetails[p.id]
-                        mapOf("id" to p.id, "day" to p.takenMs / 86_400_000L, "favorite" to (p.id in favorites.ids), "sharpness" to qualityScores[p.id],
-                            "mean" to v?.getOrNull(0), "contrast" to v?.getOrNull(1), "p10" to v?.getOrNull(2), "p95" to v?.getOrNull(3), "shadow" to v?.getOrNull(4), "highlight" to v?.getOrNull(5), "clipped" to v?.getOrNull(6))
-                    }))
+                    events.emit("slide", "shown", mapOf("mode" to slide.mode.name, "fromHistory" to fromHistory, "photos" to slide.photos.map(::photoTrail)))
                     duplicateRun = 0; misfitRun = 0
+                    backfillScores()
                     displayed = true; failures = 0
                     planPreloads()
                     if (android.os.SystemClock.uptimeMillis() >= controlsUntil) controls.visibility = View.GONE
@@ -1655,6 +1682,10 @@ class MainActivity : Activity() {
                     "Choosing a collage of up to $count photos. Its photos may need up to half a minute to download."
                 }
                 "favorite" -> favoriteSlide()
+                "flag" -> lastSlide?.let { slide ->
+                    events.emit("flag", "photo", mapOf("mode" to slide.mode.name, "shownMsAgo" to (System.currentTimeMillis() - shownAt), "photos" to slide.photos.map(::photoTrail), "median" to qualityMedian(), "sharpness" to prefs.getString("skipBlurry", null)))
+                    "Flagged. The photo and its scores are in the log."
+                } ?: "No photo is on screen yet."
                 "deleteCollage" -> if (savedCollages.delete(fields["id"].orEmpty())) "Saved collage deleted." else "That saved collage is already gone."
                 "importFavorites" -> { val added = favorites.import(fields["favoritesImport"].orEmpty()); saveFavorites(); handler.post { updateFavoriteBadge() }; "Imported $added new favorites." }
                 "favoritesAlbum" -> {

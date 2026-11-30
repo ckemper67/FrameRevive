@@ -46,7 +46,7 @@ object FrameApi {
         linkedMapOf("fields" to s.fields.sorted(), "checkboxes" to s.checkboxes.sorted(), "prefixes" to s.prefixes.sorted()) })
 
     /** Actions the API runs. "save" is not here (settings go through their own section) and neither is the APK upload. */
-    val actions = setOf("next", "previous", "pause", "resume", "favorite", "refresh", "sharedAlbum", "favoritesAlbum", "checkFavoritesAlbum",
+    val actions = setOf("next", "previous", "pause", "resume", "favorite", "flag", "refresh", "sharedAlbum", "favoritesAlbum", "checkFavoritesAlbum",
         "deleteCollage", "importFavorites", "previewCollage", "allowInstalls", "installApk", "discardApk", "releaseOwner")
     /** The only parameters an action may carry. */
     private val actionParameters = setOf("sharedLink", "favoritesLink", "favoritesImport", "id")
