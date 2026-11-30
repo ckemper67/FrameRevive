@@ -1113,9 +1113,10 @@ class MainActivity : Activity() {
                         ::photoSize,{ p,edge -> bitmap(p,edge) },fill=true,strict=prefs.getBoolean("crop",true) && prefs.getBoolean("pairs",true))
                 } else bitmap(slide.photos.first())
                 if (ticket != generation || closed || !active || sleeping) { b.recycle(); return@execute }
-                // A photo that turns out not to fill the frame (its size was not known beforehand) is not shown alone when bars
-                // are not allowed; it is passed over, and the chooser pairs it next time now that its size is known.
-                if (!fromHistory && !slide.collage && !slide.pair && prefs.getBoolean("crop",true) && prefs.getBoolean("pairs",true) && misfitRun < 8) {
+                // A photo whose size the album did not give is judged here, from the picture itself, because the chooser could not tell:
+                // when it does not fill the frame and bars are not allowed it is passed over, and the chooser pairs it next time now that
+                // its size is known. A photo with a size was judged once, when it was chosen; it is not judged again from the decoded picture.
+                if (!fromHistory && !slide.collage && !slide.pair && !slide.photos.first().sized && prefs.getBoolean("crop",true) && prefs.getBoolean("pairs",true) && misfitRun < 8) {
                     val d = resources.displayMetrics
                     if (!FrameFill.fills(b.width, b.height, d.widthPixels, d.heightPixels)) {
                         b.recycle(); misfitRun++

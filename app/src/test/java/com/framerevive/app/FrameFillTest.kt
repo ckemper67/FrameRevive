@@ -30,4 +30,11 @@ class FrameFillTest {
     @Test fun anUnknownSizeIsNeverCropped() {
         assertFalse(FrameFill.fills(0, 0, 1080, 1920)); assertFalse(FrameFill.fills(1000, 1000, 0, 0))
     }
+
+    @Test fun aThreeByFourPhotoGetsTheSameVerdictAtItsFullSizeAndDecodedSmaller() {
+        // Real photo: 3472x4624 in the album, 1442x1920 once decoded for the 1080x1920 frame. Both lose 25 percent, so both fill.
+        assertTrue(FrameFill.fills(3472, 4624, 1080, 1920)); assertTrue(FrameFill.fills(1442, 1920, 1080, 1920))
+        assertTrue(FrameFill.fills(1440, 1920, 1080, 1920))
+        assertFalse("a little wider than 3:4 is still over the limit", FrameFill.fills(1500, 1920, 1080, 1920))
+    }
 }
