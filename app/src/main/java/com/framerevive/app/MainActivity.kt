@@ -1524,7 +1524,7 @@ class MainActivity : Activity() {
             previewNote = note("previewNote"))
     }
 
-    /** The diagnostics report: built only when it is asked for (the Advanced tab or Copy diagnostics), never for a page load or a poll. */
+    /** The diagnostics report: built only when it is asked for (the log download and /api/diagnostics), never for a page load or a poll. */
     private fun diagnosticsReport(): String {
         val preloadEntries=preloader.snapshot()
         val preloadSummary=if(!prefs.getBoolean("preload",true)) "Disabled" else if(sleeping || !active) "Waiting while frame is inactive" else "Ready: ${preloadEntries.count { it.status == PhotoPreloader.Status.READY }} · Loading: ${preloadEntries.count { it.status == PhotoPreloader.Status.LOADING }} · Queued: ${preloadEntries.count { it.status == PhotoPreloader.Status.QUEUED }} · Failed: ${preloadEntries.count { it.status == PhotoPreloader.Status.FAILED }}"

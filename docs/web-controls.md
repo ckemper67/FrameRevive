@@ -18,7 +18,7 @@ Saving: switches, menus and sliders save the moment you change them, and the pag
 
 Old addresses ending in `#everyday`, `#setup` and `#debug` open Home, Albums and Advanced; `#favorites` opens the Favorites section of Albums.
 
-Tabs work on phones and with a keyboard. Background status updates preserve unsaved display fields. Copy diagnostics excludes private links, album titles, credentials, and raw error messages. The controls bookmark still contains a private access key; keep it private.
+Tabs work on phones and with a keyboard. Background status updates preserve unsaved display fields. A health notice appears above the tabs only when something needs attention (no album, or a failing refresh). The Advanced tab's Download log gives a summary of the frame's state followed by everything it recorded; it leaves out the controls key, cookies and private album links, but includes error messages and photo ids. The controls bookmark still contains a private access key; keep it private.
 
 The normal photo mix alternates the 300 newest photos by capture time with previous-year photos within 14 days of today's date. New additions get one priority showing regardless of capture date. Discovery/upload time does not change membership in the recent 300.
 

@@ -89,12 +89,12 @@ class FrameViewTest {
 
     @Test fun theHealthLineSendsYouToTheTabsThatExist() {
         fun health(f: (FrameApi.Health) -> FrameApi.Health = { it }, album: FrameApi.Album = base.album) = view(base.copy(health = f(base.health), album = album), "JSON.stringify(v.healthView(s))")
-        assertTrue(health().contains("\"tone\":\"healthy\"")); assertTrue(health().contains("Working normally")); assertFalse(health().contains("text-link"))
+        assertTrue(health().contains("\"tone\":\"healthy\"")); assertTrue(health().contains("Working normally")); assertFalse(health().contains("text-link")); assertTrue("a healthy frame shows no notice", health().contains("\"show\":false"))
         val setup = health({ it.copy(needsSetup = true) })
-        assertTrue(setup.contains("No album connected")); assertTrue(setup.contains("href='#albums'")); assertTrue(setup.contains("\"tone\":\"attention\""))
+        assertTrue(setup.contains("No album connected")); assertTrue(setup.contains("href='#albums'")); assertTrue(setup.contains("\"tone\":\"attention\"")); assertTrue(setup.contains("\"show\":true"))
         val broken = health(album = base.album.copy(lastSyncError = "boom"))
-        assertTrue(broken.contains("Connection needs attention")); assertTrue(broken.contains("href='#advanced'")); assertFalse(broken.contains("#setup") || broken.contains("#debug"))
-        assertTrue(health({ it.copy(syncing = true) }).contains("Refreshing your album"))
+        assertTrue(broken.contains("Connection needs attention")); assertTrue("the notice carries the error", broken.contains("boom")); assertTrue(broken.contains("\"show\":true")); assertTrue(broken.contains("href='#advanced'")); assertFalse(broken.contains("#setup") || broken.contains("#debug"))
+        assertTrue(health({ it.copy(syncing = true) }).contains("Refreshing your album")); assertTrue(health({ it.copy(syncing = true) }).contains("\"show\":false"))
     }
 
     @Test fun anUnrecordedTimeSaysNotYetAndARecordedOneIsShownInTheFramesZone() {
@@ -138,7 +138,7 @@ class FrameViewTest {
         val hostile = base.copy(
             album = base.album.copy(title = payload, sharedLink = payload, lastSyncError = payload, lastCountError = payload, lastPhotoError = payload, lastPhotoErrorAt = 1L),
             device = base.device.copy(lastGesture = payload, lastPowerEvent = payload), update = base.update.copy(status = payload, updateResult = payload))
-        listOf("v.albumSummaryHtml(s)", "v.albumLineHtml(s)", "v.connectionHtml(s)", "v.gestureHtml(s)", "v.powerHtml(s)", "v.updateHtml(s)").forEach { call ->
+        listOf("v.albumSummaryHtml(s)", "v.albumLineHtml(s)", "v.connectionHtml(s)", "v.gestureHtml(s)", "v.healthView(s).html", "v.updateHtml(s)").forEach { call ->
             val html = view(hostile, call)
             assertFalse("$call: $html", html.contains("<script>")); assertTrue("$call: $html", html.contains("&lt;script&gt;"))
         }
@@ -158,9 +158,9 @@ class FrameViewTest {
         val link = "https://photos.app.goo.gl/example?test=<unsafe>"
         val html = view(base.copy(album = base.album.copy(sharedLink = link, lastCountError = "boom", observedCount = 15500, lastCountCheck = 1_795_969_000_000L)), "v.connectionHtml(s)")
         assertTrue(html.contains("<dt>Album link</dt>")); assertTrue(html.contains("https://photos.app.goo.gl/example?test=&lt;unsafe&gt;")); assertFalse(html.contains(link))
-        assertTrue(html.contains("Needs attention")); assertTrue(html.contains("<dd>15500</dd>")); assertTrue(html.contains("no account cookies"))
+        assertFalse("errors are in the notice, not here", html.contains("Needs attention") || html.contains("boom")); assertTrue(html.contains("<dd>15500</dd>")); assertTrue(html.contains("no account cookies"))
         val plain = view(base, "v.connectionHtml(s)")
-        assertTrue(plain.contains("No current album refresh error.")); assertTrue(plain.contains("Not available")); assertFalse(plain.contains("past-error"))
+        assertTrue(plain.contains("Not available")); assertFalse(plain.contains("past-error") || plain.contains("error-note"))
         assertTrue(view(withHealth { it.copy(shared = false, legacySession = true) }, "v.connectionHtml(s)").contains("Not used by this saved-session album"))
         assertTrue(view(withHealth { it.copy(syncing = true) }, "v.connectionHtml(s)").contains("In progress"))
     }
@@ -172,7 +172,7 @@ class FrameViewTest {
         val owner = view(base.copy(update = base.update.copy(installAllowed = true, staged = true), device = base.device.copy(deviceOwner = true)), "v.updateHtml(s)")
         assertTrue(owner.contains("allowed. A verified APK is staged.")); assertTrue(owner.contains("runs this frame as device owner"))
         assertTrue(view(base, "v.gestureHtml(s)").contains("Last hand gesture: <strong>None yet</strong><small>Not yet</small>"))
-        assertEquals("Last power event: No scheduled event recorded yet<br>Next wake: Schedule disabled", view(base, "v.powerHtml(s)"))
+        assertEquals("Next wake: Schedule disabled", view(base, "v.powerHtml(s)"))
     }
 
     @Test fun theFrameClockShowsTheFramesTimeAndZoneWithItsOffset() {
@@ -248,7 +248,6 @@ class FrameViewTest {
         assertTrue("the first draw shows the embedded state", before.contains("value=\\\"pause\\\"") && !before.contains("Polled title"))
         val after = result.substringAfter("\"after\":")
         assertTrue("a poll redraws from the new state", after.contains("value=\\\"resume\\\"") && after.contains("Polled title"))
-        assertTrue("the diagnostics are fetched when the Advanced tab shows", after.contains("\"diagnosticReport\":\"report\"") || !after.contains("diagnosticReport") )
     }
 
     private val sectionsLiteral get() = "JSON.parse('" + FrameApi.sectionsJson() + "')"
