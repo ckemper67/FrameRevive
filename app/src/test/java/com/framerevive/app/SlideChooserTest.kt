@@ -177,6 +177,18 @@ class SlideChooserTest {
         assertEquals(1, chooser.collageSkips)
     }
 
+    @Test fun aSkippedCollageIsRecordedWithWhatEachThemeHad() {
+        val chooser = chooser(singles + group)
+        val seen = ArrayList<Triple<String, String, Map<String, Any?>>>()
+        chooser.log = { cat, type, fields -> seen += Triple(cat, type, fields) }
+        chooser.showSingles(5)
+        chooser.next(context(usable = false), null)
+        val skipped = seen.single { it.first == "collage" && it.second == "skipped" }.third
+        val tried = skipped["tried"] as List<*>
+        assertTrue("every theme tried is listed", tried.isNotEmpty())
+        tried.forEach { t -> t as Map<*, *>; assertEquals("nothing was usable", 0, t["fitted"]); assertEquals(0, t["usable"]) }
+    }
+
     @Test fun aCollageWithNothingUsableIsCountedAsSkipped() {
         val chooser = chooser(singles + group)
         chooser.showSingles(5)

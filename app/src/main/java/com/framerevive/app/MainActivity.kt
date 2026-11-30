@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }.apply { isDaemon = true; name = "frame-watchdog"; start() }
     }
     /** Owns the queue and the choice of presentation. */
-    private val chooser = SlideChooser()
+    private val chooser = SlideChooser().also { c -> c.log = { cat, type, fields -> events.emit(cat, type, fields) } }
     private val collageCadence get() = chooser.cadence
     private val placeholder by lazy { android.graphics.Bitmap.createBitmap(8,8,android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF20242B.toInt()) } }
     private val placeholderPhotos = java.util.concurrent.ConcurrentHashMap<String,FramePhoto>()
@@ -1120,7 +1120,8 @@ class MainActivity : Activity() {
                     val d = resources.displayMetrics
                     if (!FrameFill.fills(b.width, b.height, d.widthPixels, d.heightPixels)) {
                         b.recycle(); misfitRun++
-                        events.emit("slide", "skipped", mapOf("reason" to "misfit", "id" to slide.photos.first().id, "run" to misfitRun, "w" to b.width, "h" to b.height))
+                        events.emit("slide", "skipped", mapOf("reason" to "misfit", "id" to slide.photos.first().id, "run" to misfitRun, "w" to b.width, "h" to b.height,
+                            "crop" to FrameFill.crop(b.width, b.height, d.widthPixels, d.heightPixels), "limit" to FrameFill.MAX_CROP + FrameFill.ROUNDING))
                         handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); showNext() } }
                         return@execute
                     }

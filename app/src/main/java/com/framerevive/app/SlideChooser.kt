@@ -91,6 +91,8 @@ class CollagePreview(val photos: List<FramePhoto>, val themeId: String?, val not
  */
 class CollagePresentation(private val cadence: CollageCadence) : Presentation {
     override val mode = SlideMode.COLLAGE
+    /** Where a skipped collage and a theme fallback are recorded (category, type, fields); the activity points this at the event log. */
+    var log: (String, String, Map<String, Any?>) -> Unit = { _, _, _ -> }
     /** The next collage's candidates, chosen ahead of time, and the theme that offered them. */
     var plan: List<FramePhoto> = emptyList()
     private var planTheme: CollageTheme? = null
@@ -168,17 +170,20 @@ class CollagePresentation(private val cadence: CollageCadence) : Presentation {
         val attempts = ArrayList<Pair<CollageTheme, List<FramePhoto>>>()
         planTheme?.takeIf { plan.size >= CollageCadence.MIN_PHOTOS }?.let { attempts += it to plan }
         for (theme in themes) if (theme !== planTheme) attempts += theme to theme.candidates(ctx, queue, count, avoid, lastDay)
+        val tried = ArrayList<Map<String, Any?>>()
         for ((theme, pool) in attempts) {
             val selected = fit(ctx, pool, count, avoid, last)
             if (selected.size in CollageCadence.MIN_PHOTOS..CollageCadence.MAX_PHOTOS) { proposedTheme = theme; return selected }
+            tried += mapOf("theme" to theme.id, "pool" to pool.size, "usable" to pool.count(ctx.usableForCollage), "fitted" to selected.size)
         }
         skipped++
+        log("collage", "skipped", mapOf("tried" to tried, "planned" to plan.size, "replay" to (replay != null), "strict" to ctx.strict))
         return null
     }
 
     override fun chosen(queue: SlideQueue, photos: List<FramePhoto>) {
         shown++
-        if (!replayed && proposedTheme !== firstTheme) fallbacks++
+        if (!replayed && proposedTheme !== firstTheme) { fallbacks++; log("collage", "fallback", mapOf("theme" to proposedTheme?.id, "first" to firstTheme?.id)) }
         queue.take(photos)
         if (!replayed) lastThemeId = proposedTheme?.id
         lastDay = photos.first().date()
@@ -290,6 +295,9 @@ class SlideChooser(@Suppress("UNUSED_PARAMETER") random: Random = Random.Default
     override var recentIds: Set<String> = emptySet()
 
     val collage = CollagePresentation(cadence)
+    /** Where choices that leave a photo or a collage out are recorded; the activity points this at the event log. */
+    var log: (String, String, Map<String, Any?>) -> Unit = { _, _, _ -> }
+        set(value) { field = value; collage.log = value }
     private val presentations: List<Presentation> = listOf<Presentation>(collage) + extra + PairPresentation() + SinglePresentation()
 
     /** The next collage's candidates, chosen ahead of time. */
@@ -383,7 +391,11 @@ class SlideChooser(@Suppress("UNUSED_PARAMETER") random: Random = Random.Default
                     val photo = photos[0]
                     val waits = (deferrals[photo.id] ?: 0) + 1
                     deferrals[photo.id] = waits
-                    if (waits > MAX_DEFERRALS) take(listOf(photo)) else defer(photo, DEFER_SLOTS)
+                    if (waits > MAX_DEFERRALS) {
+                        log("slide", "left_out", mapOf("reason" to "no_partner", "id" to photo.id, "waits" to waits, "w" to photo.width, "h" to photo.height,
+                            "crop" to FrameFill.crop(photo.width, photo.height, ctx.width, ctx.height)))
+                        take(listOf(photo))
+                    } else defer(photo, DEFER_SLOTS)
                     sentBack = true; break
                 }
                 presentation.chosen(this, photos)
