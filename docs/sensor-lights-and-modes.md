@@ -106,7 +106,7 @@ Only the upside down portrait frame (display rotation 2) has been seen on hardwa
 - **Depends on rotation:** only what a wave key does (`FrameGestures.direction`). Keys 289 and 290 are the sensor's one axis and 291 and 292 the other. In portrait (rotations 0 and 2) 289 and 290 are the left and right waves and 291 and 292 are up and down, which do nothing. In landscape (1 and 3) it is the other way round.
 - **The held wave:** it is the key 289 wave, taken to be the direction a hand moves towards the buttons. If the buttons sit on one natural edge of the frame, a hand reaching for them from the middle moves the same way in the sensor's frame whichever way the frame hangs, which is why the key does not change with rotation (the action does: previous when upright, next when upside down). That is a reading of one sighting, not a measurement. In landscape, 289 does nothing at all, so a reach that gives 289 is harmless there; but a reach from along the frame's other axis would give 291 or 292, which are waves in landscape and are not held.
 - **Unverified:** whether the buttons are on the natural right edge, which way a hand moves to them from the places people stand, and the landscape key table. Every wave event now logs the display rotation, so a reach seen in another orientation shows which key it used.
-- **Turning the frame:** the activity restarts, which stops a held wave, restores gesture mode and relights the buttons. Nothing carries over that depends on the old rotation.
+- **Turning the frame:** the activity restarts, which stops a held wave, puts the sensor back in gesture mode while the screen is not in use, then starts dark again (quiet) when it is. Nothing carries over that depends on the old rotation.
 
 ## Open questions
 
