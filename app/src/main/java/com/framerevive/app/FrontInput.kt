@@ -49,6 +49,9 @@ fun interface Readiness {
  *             otherwise it acts late. Other waves act at once. After [settleMs]: ACTIVE.
  *   ACTIVE    gesture mode. After [idleMs] without a wave or a button release: QUIET.
  *
+ * A hand is reported as proximity readings: [reading] with near true starts a [confirmMs] wait, and a far reading in that time
+ * cancels it, so a moment of "near" with nobody there does not wake the sensor. A hand that stays is [hand].
+ *
  * Alongside the phase, each with its own timer or flag:
  *   in use    between [start] and [stop]; while not, nothing is timed and the lights are left alone. [stop] puts the chip back
  *             in gesture mode unless the frame is asleep (then it stays in proximity mode, as the system expects).
@@ -74,6 +77,7 @@ class FrontInput(
     private val holdMs: Long = FrameGestures.REACH_HOLD_MS,
     private val afterButtonMs: Long = FrameGestures.AFTER_BUTTON_MS,
     private val cooldownMs: Long = FrameGestures.COOLDOWN_MS,
+    private val confirmMs: Long = FrameGestures.HAND_CONFIRM_MS,
 ) {
     interface Effects {
         /** The chip was switched; [result] is what the service said. Called whether or not the screen is in use. */
@@ -94,6 +98,7 @@ class FrontInput(
     private var asleep = false
     private var buttonQuiet = false
     private var held: Held? = null
+    private var nearAt: Long? = null
     private var lastActAt = Long.MIN_VALUE / 2
     private var lastButtonAt = Long.MIN_VALUE / 2
     private var handAt = Long.MIN_VALUE / 2
@@ -102,6 +107,7 @@ class FrontInput(
     private val idle = Runnable { if (phase != Phase.QUIET) toProximity(Phase.QUIET, "idle") }
     private val settled = Runnable { if (phase == Phase.SETTLING) phase = Phase.ACTIVE }
     private val quietEnds = Runnable { buttonQuiet = false }
+    private val confirmed = Runnable { hand() }
 
     /**
      * The screen is in use. The chip goes to proximity mode and the lights stay dark until a hand comes near, as after any quiet
@@ -116,7 +122,7 @@ class FrontInput(
     /** The screen is not in use. Leaves the chip in gesture mode, which is how the system expects to find it, unless the frame is asleep. */
     fun stop() {
         inUse = false
-        cancel(idle); cancel(settled); cancel(quietEnds); buttonQuiet = false
+        cancel(idle); cancel(settled); cancel(quietEnds); cancel(confirmed); nearAt = null; buttonQuiet = false
         dropHeld(Reason.STOPPED)
         if (!(asleep && phase == Phase.QUIET)) toGesture(Phase.ACTIVE, "stop")
     }
@@ -124,6 +130,7 @@ class FrontInput(
     /** Scheduled sleep began: proximity mode, as Lenovo's app does. Safe to call while stopped. */
     fun sleep() {
         asleep = true
+        cancel(confirmed); nearAt = null
         dropHeld(Reason.SLEPT)
         if (phase != Phase.QUIET) toProximity(Phase.QUIET, "sleep")
     }
@@ -131,8 +138,29 @@ class FrontInput(
     /** The frame woke. Nothing is switched; the next hand brings the chip back to gesture mode. */
     fun wake() { asleep = false }
 
-    /** The proximity sensor saw a hand. In proximity mode, and awake, that is the cue to go back to gesture mode. */
+    /**
+     * A proximity reading: near (a hand) or far, with the time the sensor took it ([atMs], on the same clock as [now]). A near that is
+     * still near [confirmMs] later is a [hand]. A far that comes after a near of at least [confirmMs] is a hand too, even if the app was
+     * too busy to see the near in time: the slow frame can deliver both readings together, and the sensor's own times tell how long
+     * the hand was there.
+     */
+    fun reading(near: Boolean, atMs: Long = now()) {
+        if (near) {
+            if (!inUse || asleep || phase != Phase.QUIET) return
+            nearAt = atMs
+            cancel(confirmed); post(confirmed, (confirmMs - (now() - atMs)).coerceAtLeast(0))
+        } else {
+            val since = nearAt
+            nearAt = null
+            cancel(confirmed)
+            if (since != null && atMs - since >= confirmMs) hand()
+        }
+    }
+
+    /** A hand is near and has stayed. In proximity mode, and awake, that is the cue to go back to gesture mode. */
     fun hand() {
+        nearAt = null
+        cancel(confirmed)
         if (!inUse || asleep || phase != Phase.QUIET) return
         handAt = now()
         toGesture(Phase.SETTLING, "hand")

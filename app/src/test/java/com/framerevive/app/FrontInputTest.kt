@@ -127,6 +127,78 @@ class FrontInputTest {
         assertEquals(listOf(true), r.seen.lights)
     }
 
+    // ---- proximity readings -----------------------------------------------------------------------------------------
+
+    @Test fun aNearReadingThatStaysIsAHandAfterTheConfirmTime() {
+        val r = Rig(); r.front.start()
+        r.front.reading(true)
+        r.clock.advance(9); assertEquals(Phase.QUIET, r.front.phase)
+        r.clock.advance(1); assertEquals(Phase.SETTLING, r.front.phase)
+        assertEquals("gesture", r.chip.calls.last())
+    }
+
+    /** Seen on 2026-12-06: a "hand" with nobody there lit the buttons. A near that goes away again is not one. */
+    @Test fun aNearReadingThatGoesAwayAgainIsNotAHand() {
+        val r = Rig(); r.front.start()
+        r.front.reading(true)
+        r.clock.advance(5); r.front.reading(false)
+        r.clock.advance(5_000)
+        assertEquals(Phase.QUIET, r.front.phase)
+        assertEquals(listOf("proximity"), r.chip.calls)
+        assertEquals("the lights were never lit", listOf(true), r.seen.lights)
+    }
+
+    /** The durations measured on the frame on 2026-12-06: false blips of 5, 7 and 8 ms; real passes of 12 ms and 38 ms. */
+    @Test fun theMeasuredBlipsAreRejectedAndTheMeasuredPassesAreAccepted() {
+        for (blip in listOf(5L, 7L, 8L)) {
+            val r = Rig(); r.front.start()
+            r.front.reading(true); r.clock.advance(blip); r.front.reading(false); r.clock.advance(1_000)
+            assertEquals("a $blip ms blip", Phase.QUIET, r.front.phase)
+        }
+        for (pass in listOf(12L, 38L)) {
+            val r = Rig(); r.front.start()
+            r.front.reading(true); r.clock.advance(pass); r.front.reading(false)
+            assertEquals("a $pass ms pass woke the sensor", Phase.SETTLING, r.front.phase)
+        }
+    }
+
+    /** The slow frame can deliver the near and the far together, late; the sensor's own times say how long the hand was there. */
+    @Test fun aPassSeenLateIsJudgedByTheSensorsTimesNotByWhenTheAppSawIt() {
+        val pass = Rig(); pass.front.start()
+        pass.clock.advance(50)
+        pass.front.reading(true, atMs = 0); pass.front.reading(false, atMs = 12)
+        assertEquals("a 12 ms pass delivered 50 ms late still wakes the sensor", Phase.SETTLING, pass.front.phase)
+        val blip = Rig(); blip.front.start()
+        blip.clock.advance(50)
+        blip.front.reading(true, atMs = 0); blip.front.reading(false, atMs = 8)
+        blip.clock.advance(1_000)
+        assertEquals("an 8 ms blip delivered late is still a blip", Phase.QUIET, blip.front.phase)
+    }
+
+    @Test fun aFarReadingWithNothingWaitingChangesNothing() {
+        val r = Rig(); r.front.start(); r.front.reading(false)
+        assertEquals(Phase.QUIET, r.front.phase)
+        assertEquals(0, r.clock.pendingTimers)
+    }
+
+    @Test fun aNearReadingWhileAwakeAsleepOrStoppedStartsNothing() {
+        val a = Rig(); a.awake(); a.front.reading(true)
+        val s = Rig(); s.front.start(); s.front.sleep(); s.front.reading(true)
+        val t = Rig(); t.front.start(); t.front.stop(); t.front.reading(true)
+        for (r in listOf(a, s, t)) { r.clock.advance(1_000) }
+        assertEquals(Phase.ACTIVE, a.front.phase)
+        assertEquals(Phase.QUIET, s.front.phase)
+        assertEquals(Phase.ACTIVE, t.front.phase)
+        assertEquals(listOf("proximity"), s.chip.calls)
+    }
+
+    @Test fun sleepingOrStoppingWhileAReadingWaitsCancelsIt() {
+        val s = Rig(); s.front.start(); s.front.reading(true); s.front.sleep(); s.front.wake(); s.clock.advance(1_000)
+        assertEquals(Phase.QUIET, s.front.phase)
+        val t = Rig(); t.front.start(); t.front.reading(true); t.front.stop(); t.clock.advance(1_000)
+        assertEquals("no timer is left", 0, t.clock.pendingTimers)
+    }
+
     // ---- sleep ------------------------------------------------------------------------------------------------------
 
     @Test fun sleepSwitchesToProximityModeAndAHandWhileAsleepDoesNothing() {
@@ -407,7 +479,7 @@ class FrontInputTest {
             fun check(msg: String, ok: Boolean) { assertTrue("rotation $rotation seed $seed: $msg\n${log.takeLast(12).joinToString("\n")}", ok) }
             repeat(250) {
                 val before = r.seen.verdicts.size
-                val event = rnd.nextInt(13)
+                val event = rnd.nextInt(15)
                 var release = false
                 when (event) {
                     0 -> { r.front.start(); inUse = true; log += "start" }
@@ -419,7 +491,9 @@ class FrontInputTest {
                     9 -> { r.front.buttonDown(); if (inUse) lastButton = r.clock.now; log += "down" }
                     10 -> { r.front.buttonUp(); if (inUse) lastButton = r.clock.now; log += "up" }
                     11 -> { r.blocked = if (rnd.nextBoolean()) "controls open" else null; log += "blocked=${r.blocked}" }
-                    else -> { r.clock.advance(rnd.nextLong(0, 4_000)); log += "advance" }
+                    12 -> { r.clock.advance(rnd.nextLong(0, 4_000)); log += "advance" }
+                    13 -> { r.front.reading(true); log += "near" }
+                    else -> { r.front.reading(false); log += "far" }
                 }
                 if (release) {
                     releases++

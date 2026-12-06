@@ -249,6 +249,7 @@ class MainActivity : Activity() {
     private val front by lazy {
         FrontInput(TSensorChip(this), object : FrontInput.Effects {
             override fun chipSwitched(proximity: Boolean, reason: String, result: String) {
+                chipSwitchedAt = android.os.SystemClock.elapsedRealtime()
                 events.emit("sensor", "mode", mapOf("to" to if (proximity) "proximity" else "gesture", "why" to "$reason: $result"))
             }
             override fun lights(proximity: Boolean) { if (proximity) buttonFade.down() else buttonFade.up() }
@@ -268,7 +269,21 @@ class MainActivity : Activity() {
             }
         }, { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }, { android.os.SystemClock.elapsedRealtime() })
     }
-    private val proximityHand by lazy { ProximityHand(this) { front.hand() } }
+    /** When the chip last changed mode, to say how long after it each proximity reading came. */
+    @Volatile private var chipSwitchedAt = 0L
+    private var lastNearAtMs: Long? = null
+    private val proximityHand by lazy {
+        ProximityHand(this) { value, atMs, lateMs ->
+            // Every reading, stamped with the time the sensor took it (`t`), how late it reached the app, the phase it landed in, the time
+            // since the mode change and, for a far reading, how long the hand had been near: a hand that came at an odd time shows here.
+            val near = ProximityHand.handPresent(value)
+            val nearFor = if (!near) lastNearAtMs?.let { atMs - it } else null
+            lastNearAtMs = if (near) atMs else null
+            events.emit("sensor", "proximity", mapOf("value" to value, "lateMs" to lateMs, "phase" to front.phase.name.lowercase(),
+                "msSinceSwitch" to atMs - chipSwitchedAt, "nearForMs" to nearFor), at = System.currentTimeMillis() - lateMs)
+            front.reading(near, atMs)
+        }
+    }
     private var manageUrl = ""
     private var tlsFingerprint = ""
     @Volatile private var setupMessage = "Connect a Google Photos album link that opens without signing in."

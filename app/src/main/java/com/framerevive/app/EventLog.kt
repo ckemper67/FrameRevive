@@ -51,9 +51,12 @@ class EventLog(
         latest["$cat/$type"] = Event(line)
     }
 
-    /** Records one event. Values may be text, numbers, booleans or null; anything else is written as its text. */
-    fun emit(cat: String, type: String, fields: Map<String, Any?> = emptyMap()) {
-        val line = StringBuilder("{\"seq\":").append(seq.incrementAndGet()).append(",\"t\":").append(clock())
+    /**
+     * Records one event. Values may be text, numbers, booleans or null; anything else is written as its text. [at] is the time the
+     * thing happened when that is known and earlier than now (a sensor reading the app saw late); it is written as `t`.
+     */
+    fun emit(cat: String, type: String, fields: Map<String, Any?> = emptyMap(), at: Long? = null) {
+        val line = StringBuilder("{\"seq\":").append(seq.incrementAndGet()).append(",\"t\":").append(at ?: clock())
             .append(",\"cat\":").append(quote(cat)).append(",\"type\":").append(quote(type))
         for ((name, value) in fields) line.append(',').append(quote(name)).append(':').append(encode(value))
         val text = line.append('}').toString()
