@@ -246,13 +246,20 @@ class MainActivity : Activity() {
     private var stableUrl = ""
     private var controlsUntil = 0L
     private val buttonFade by lazy { ButtonFade(LedChip(this), { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }) }
-    private val sensorMode by lazy {
-        FrameSensorMode(TSensorChip(this), { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) },
-            log = { to, why -> events.emit("sensor", "mode", mapOf("to" to to, "why" to why)) },
-            onMode = { proximity -> if (proximity) buttonFade.down() else buttonFade.up() },
-            now = { android.os.SystemClock.elapsedRealtime() })
+    /** The front sensor, button lights, wave keys and front buttons together: every rule is in [FrontInput]; this carries out what it asks. */
+    private val front by lazy {
+        FrontInput(TSensorChip(this), object : FrontInput.Effects {
+            override fun chipSwitched(proximity: Boolean, reason: String, result: String) {
+                events.emit("sensor", "mode", mapOf("to" to if (proximity) "proximity" else "gesture", "why" to "$reason: $result"))
+            }
+            override fun lights(proximity: Boolean) { if (proximity) buttonFade.down() else buttonFade.up() }
+            override fun wave(action: Int, keyCode: Int) {
+                if (active && !closed && !sleeping && controls.visibility != View.VISIBLE && prefs.getBoolean("gestures", true)) performWave(action, keyCode)
+            }
+            override fun note(type: String, fields: Map<String, Any?>) { events.emit("gesture", type, fields) }
+        }, { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }, { android.os.SystemClock.elapsedRealtime() }, gestures)
     }
-    private val proximityHand by lazy { ProximityHand(this) { sensorMode.handNear() } }
+    private val proximityHand by lazy { ProximityHand(this) { front.hand() } }
     private var manageUrl = ""
     private var tlsFingerprint = ""
     @Volatile private var setupMessage = "Connect a Google Photos album link that opens without signing in."
@@ -821,7 +828,7 @@ class MainActivity : Activity() {
             return
         }
         sleeping = shouldSleep
-        if (sleeping) sensorMode.sleep() else sensorMode.wake()
+        if (sleeping) front.sleep() else front.wake()
         night.visibility = if (sleeping) View.VISIBLE else View.GONE
         handler.removeCallbacks(advance)
         if (sleeping) { image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); generation++; FramePower.sleep(this) } else if (active && (!playbackPaused || !displayed)) showNext()
@@ -1412,27 +1419,23 @@ class MainActivity : Activity() {
         AmbientBrightness.report(prefs.getBoolean("ambient", true), brightnessCurve, rawLux, lightSmoother.lux, shownBrightness, prefs.getInt("brightness", 55))
     override fun onResume() {
         super.onResume(); active = true; enterFullscreen()
-        startLightSensor(); buttonFade.start(sensorMode.proximity); sensorMode.start(); proximityHand.start()
+        startLightSensor(); buttonFade.start(front.inProximity); front.start(); proximityHand.start()
         setShowWhenLocked(true); setTurnScreenOn(true)
         if (intent.action == FramePower.WAKE || intent.action == FramePower.SLEEP)
             FramePower.record(this, "Scheduled display resumed")
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); waveHold.cancel(); proximityHand.stop(); sensorMode.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); proximityHand.stop(); front.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
     }
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        // A front button going down means a held wave was a hand reaching for it.
-        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode) && waveHold.cancel())
-            events.emit("gesture", "ignored", mapOf("reason" to "a button was pressed", "keyCode" to event.keyCode, "rotation" to windowManager.defaultDisplay.rotation))
-        // As in Lenovo's app, only a wave or a button release keeps the sensor in gesture mode; touches and presses do not.
-        if (event.action == android.view.KeyEvent.ACTION_UP &&
-            ((event.device?.name == "gesture" && event.keyCode in 289..292) ||
-             (event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode)))) sensorMode.activity()
-        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+        val rotation = windowManager.defaultDisplay.rotation
+        if (event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode)) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) front.buttonDown(event.keyCode, rotation)
+            else if (event.action == android.view.KeyEvent.ACTION_UP) front.buttonUp()
         }
         if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode) && active && !closed && !sleeping) {
             val now = android.os.SystemClock.elapsedRealtime()
@@ -1447,25 +1450,13 @@ class MainActivity : Activity() {
             }
             return true
         }
-        if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "gesture" && event.keyCode in 289..294 &&
-            prefs.getBoolean("gestures", true) && active && !closed && !sleeping && controls.visibility != View.VISIBLE) {
-            if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
-                val action = gestures.accept(event.keyCode, windowManager.defaultDisplay.rotation, android.os.SystemClock.elapsedRealtime())
-                if (action != 0) {
-                    val key = event.keyCode
-                    if (key == FrameGestures.REACH_KEY && sensorMode.settling()) {
-                        // The hand has only just arrived and this is the wave a hand makes on its way to a button: wait to see
-                        // whether a button is pressed before changing the picture under it.
-                        events.emit("gesture", "held", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to key, "rotation" to windowManager.defaultDisplay.rotation, "ms" to FrameGestures.REACH_HOLD_MS))
-                        waveHold.hold { if (active && !closed && !sleeping && controls.visibility != View.VISIBLE) performWave(action, key) }
-                    } else performWave(action, key)
-                }
-            }
-            return true
+        if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "gesture" && event.keyCode in 289..294) {
+            val accepting = prefs.getBoolean("gestures", true) && active && !closed && !sleeping && controls.visibility != View.VISIBLE
+            if (event.action == android.view.KeyEvent.ACTION_UP) front.gestureKeyUp(event.keyCode, rotation, event.isCanceled, accepting)
+            if (accepting) return true
         }
         return super.dispatchKeyEvent(event)
     }
-    private val waveHold by lazy { WaveHold({ r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }) }
     /** Changes the picture for a wave, sliding it the way the hand moved so the wave is seen to have been read correctly. */
     private fun performWave(action: Int, keyCode: Int) {
         events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to keyCode, "rotation" to windowManager.defaultDisplay.rotation))

@@ -69,7 +69,16 @@ GS, lights fade up (2 s)  ... (the approach itself is not a wave)
 
 ## What FrameRevive does now
 
-FrameRevive follows Lenovo's design (`FrameSensorMode`, `ButtonFade`, `ProximityHand`, `FrameGestures`).
+FrameRevive follows Lenovo's design, with every rule between the sensor, the lights, the wave keys and the front buttons in one class, `FrontInput`, which has no Android types and is tested by feeding it events (including the real reach below, and one test per rotation). `MainActivity` reports what happened and does what `FrontInput` asks; `TSensorChip` and `LedChip` call the system services, `ProximityHand` reads the proximity sensor, `ButtonFade` steps the lights and `FrameGestures` holds the wave table and cooldown.
+
+| Phase | Chip | What happens |
+|---|---|---|
+| ACTIVE | gesture | Waves act at once. 60 s without a wave or a button release: QUIET. |
+| SETTLING | gesture | 3 s after a hand woke the sensor. The wave to the buttons (key 289) is held 1 s and dropped if a button goes down; other waves act at once. Then ACTIVE. |
+| QUIET | proximity | No waves arrive. A hand: SETTLING. |
+| SLEEPING | proximity | Scheduled sleep. A hand is ignored. Waking: QUIET, nothing switched. |
+
+Events in: start and stop (the screen is in use or not), sleep, wake, hand, wave key released, front button down and up, and the timers (idle, settle, hold). Effects out: the chip mode, the lights, the picture change, and log notes.
 
 - **Modes:** gesture mode on resume, proximity mode after 60 s idle, back to gesture mode when a hand is seen while awake. Every switch is logged as event `sensor/mode` with the reason (`start`, `idle`, `hand`, `sleep`, `stop`) and the service's result.
 - **Activity:** only the key release of a wave (289..292) or of Plus, Minus or Star restarts the 60 s timer. Touches do not.
