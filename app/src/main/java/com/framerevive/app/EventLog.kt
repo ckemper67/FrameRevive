@@ -19,6 +19,8 @@ class EventLog(
     /** Called (from the emitting thread) when this many events are waiting, so a writer can flush. */
     private val flushEvery: Int = 30,
     private val onBacklog: () -> Unit = {},
+    /** Called after every event is queued (from the emitting thread, so it must be cheap); the shared log uses it to flush a moment after things go quiet. */
+    private val onEvent: () -> Unit = {},
 ) {
     private val queue = ConcurrentLinkedQueue<String>()
     private val pending = java.util.concurrent.atomic.AtomicInteger()
@@ -62,6 +64,7 @@ class EventLog(
         val text = line.append('}').toString()
         queue.offer(text); remember(text)
         if (pending.incrementAndGet() >= flushEvery) onBacklog()
+        onEvent()
     }
 
     /** Appends everything waiting to the current segment and rotates when it is full. Safe to call from any thread. */
@@ -94,9 +97,18 @@ class EventLog(
         @Volatile private var instance: EventLog? = null
         private val writer by lazy { java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "event-log").apply { isDaemon = true } } }
 
-        /** The one log of this process, kept in [filesDir]/log and written by a background thread: every 60 seconds and whenever 30 events wait. */
+        private val soon = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** How long after the latest event the shared log writes what is waiting, so the file is current a few seconds after things go quiet. */
+        const val QUIET_FLUSH_SECONDS = 3L
+
+        /**
+         * The one log of this process, kept in [filesDir]/log and written by a background thread: [QUIET_FLUSH_SECONDS] after an event
+         * (at most one write in that time however many events come), every 60 seconds, and whenever 30 events wait.
+         */
         fun shared(filesDir: File): EventLog = instance ?: synchronized(this) {
-            instance ?: EventLog(File(filesDir, "log"), onBacklog = { writer.execute { instance?.flush() } }).also {
+            instance ?: EventLog(File(filesDir, "log"), onBacklog = { writer.execute { instance?.flush() } }, onEvent = {
+                if (soon.compareAndSet(false, true)) writer.schedule({ soon.set(false); instance?.flush() }, QUIET_FLUSH_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+            }).also {
                 instance = it
                 writer.scheduleWithFixedDelay({ it.flush() }, 60, 60, java.util.concurrent.TimeUnit.SECONDS)
             }

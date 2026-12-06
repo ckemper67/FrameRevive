@@ -18,6 +18,13 @@ class EventLogTest {
             "{\"seq\":2,\"t\":1000,\"cat\":\"gesture\",\"type\":\"next\"}"), log.lines())
     }
 
+    @Test fun theOnEventHookIsCalledOncePerEventSoTheSharedLogCanFlushWhenThingsGoQuiet() {
+        var calls = 0
+        val log = EventLog(File(folder.root, "log"), clock = { 1000L }, onEvent = { calls++ })
+        log.emit("a", "one"); log.emit("a", "two"); log.emit("a", "three")
+        assertEquals(3, calls)
+    }
+
     @Test fun anEventCanCarryTheTimeItHappenedInsteadOfTheTimeItWasWritten() {
         val log = log()
         log.emit("sensor", "proximity", mapOf("value" to 1.0f), at = 990L)
