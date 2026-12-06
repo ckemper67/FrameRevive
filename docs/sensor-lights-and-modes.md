@@ -73,18 +73,23 @@ FrameRevive follows Lenovo's design, with every rule between the sensor, the lig
 
 | Phase | Chip | What happens |
 |---|---|---|
-| ACTIVE | gesture | Waves act at once, except while a front button is down and for 1.5 s after the last button event (the hand leaving). 60 s without a wave or a button release: QUIET. |
+| QUIET | proximity | No waves arrive. A hand (and not asleep): SETTLING. Where a start and scheduled sleep leave the chip. |
 | SETTLING | gesture | 3 s after a hand woke the sensor. The wave to the buttons (key 289) is held 1 s and dropped if a button goes down; other waves act at once. Then ACTIVE. |
-| QUIET | proximity | No waves arrive. A hand: SETTLING. |
-| SLEEPING | proximity | Scheduled sleep. A hand is ignored. Waking: QUIET, nothing switched. |
+| ACTIVE | gesture | Waves act at once. 60 s without a wave or a button release: QUIET. |
 
-Events in: start and stop (the screen is in use or not), sleep, wake, hand, wave key released, front button down and up, and the timers (idle, settle, hold). Effects out: the chip mode, the lights, the picture change, and log notes.
+Alongside the phase, each with its own flag or timer: **in use** (between start and stop; stopping while awake puts the chip back in gesture mode), **asleep** (scheduled sleep: the chip is in proximity mode, a hand is ignored, waking switches nothing, and a stop while asleep leaves the chip in proximity mode), **button quiet** (set by every front button event, cleared 1.5 s later) and **a held wave** (at most one, 1 s).
+
+Every wave key release is judged once, and the first rule that applies wins: canceled, not in use, asleep, screen blocked (gestures off, controls open, not active), no action in this rotation, button quiet (the hand is leaving), cooldown (1 s since the last wave that acted, or a wave is being held), then HOLD (the reach key while SETTLING) or ACT. A held wave is judged again when its second is up and gets a second verdict; a held wave dropped because a button went down, the frame went to sleep, or the app stopped is logged with that reason, and a dropped hold does not use up the cooldown.
+
+Events in: start and stop (the screen is in use or not), sleep, wake, hand, wave key released, front button down and up, and the timers (idle, settle, hold, button quiet). Effects out: the chip mode, the lights, and one verdict per wave release.
+
+**The log.** Every verdict is one event, `gesture/verdict`, with `verdict` (act, hold or ignore), `reason`, `detail` (which part of the screen gate, for screen blocked), `keyCode`, `rotation`, `action` (next, previous or none), `phase`, `msSinceButton`, `msSinceHand` and `resolvesHold`. An act is followed by the usual `gesture/wave` that the controls page's "last gesture" reads. So any picture change or non-change can be explained from the log: find the verdict, read the key, rotation, phase and the times since the last button and hand. Mode switches are `sensor/mode` with the reason.
 
 - **Modes:** a start (the app opening, a reboot, turning the frame) is proximity mode with the lights dark until a hand comes near; Lenovo's app starts lit in gesture mode, which left the buttons on for a minute with nobody there. After a hand, gesture mode; proximity mode again after 60 s idle, back to gesture mode when a hand is seen while awake. Every switch is logged as event `sensor/mode` with the reason (`start`, `idle`, `hand`, `sleep`, `stop`) and the service's result.
 - **Activity:** only the key release of a wave (289..292) or of Plus, Minus or Star restarts the 60 s timer. Touches do not.
 - **Sleep:** scheduled sleep switches to proximity mode. A hand while asleep is ignored. Waking switches nothing; the chip stays in proximity mode until a hand comes near. When the app pauses for sleep it leaves the chip in proximity mode and starts again without switching; any other pause restores gesture mode, so the chip is never left in proximity mode with nothing watching it.
 - **Lights:** dark at start, then fade up (gesture mode) and down (proximity mode), 5 percent every 100 ms from the last level sent. No separate light timer. Touches, key presses and waves do not light them by themselves.
-- **Hold (not in Lenovo's app):** for 3 s after a hand wakes the sensor, a wave in the direction of the buttons (key 289, whichever way the frame hangs) is held for 1 s instead of acting at once. If a front button goes down in that second the wave is dropped (logged as `gesture/held`, then `gesture/ignored`); otherwise it acts one second late. Waves in the other direction, and all waves once the sensor has been awake for 3 s, act immediately. See below.
+- **Hold (not in Lenovo's app):** for 3 s after a hand wakes the sensor, a wave in the direction of the buttons (key 289, whichever way the frame hangs) is held for 1 s instead of acting at once. If a front button goes down in that second the wave is dropped (logged as a `hold` verdict, then `ignore: button_pressed`); otherwise it acts one second late. Waves in the other direction, and all waves once the sensor has been awake for 3 s, act immediately. See below.
 - **Waves:** cooldown 1000 ms, as Lenovo. The earlier extra guard (a wave that finds the buttons asleep only wakes them) and its 8 s awake window are gone; the mode switch does that job.
 - **Not copied:** the `disable_key` setting (see below) and the vertical-gesture status accounting.
 
@@ -94,7 +99,7 @@ Reaching for Star looks like a wave to the sensor, in the original and in FrameR
 
 What the sensor can tell us: in gesture mode only the wave and its direction (a fixed key code per direction; the display rotation decides what each does). How near the hand is exists only as a near or far flag in proximity mode, and the chip is in one mode at a time, so a wave cannot be judged by distance. What we can use: the direction the reaching hand makes, and the press that follows it. So a wave in that direction, right after a hand arrives, is held for a second to see whether a button follows.
 
-The hand leaving: on 2026-12-06 a Star press at 12:14:39.296 was followed by a wave to the right (key 290, the opposite of the reach) at 12:14:40.003, which moved the picture away from the one just un-starred. Waves while a front button is down, and for 1.5 s after the last button event, are now ignored (logged as `gesture/ignored: hand leaving a button`, with the time since the button).
+The hand leaving: on 2026-12-06 a Star press at 12:14:39.296 was followed by a wave to the right (key 290, the opposite of the reach) at 12:14:40.003, which moved the picture away from the one just un-starred. Waves while a front button is down, and for 1.5 s after the last button event, are now ignored (logged as `ignore: button_quiet`, with the time since the button).
 
 Not covered: reaching for a button while the sensor has already been awake for more than 3 s (within 60 s of the last wave or press). Holding every wave in that direction would cover it, at the cost of a second's delay for that direction always.
 
