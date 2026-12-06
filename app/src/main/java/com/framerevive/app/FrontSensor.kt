@@ -30,7 +30,7 @@ class TSensorChip(private val context: Context) : SensorChip {
 }
 
 /** Reports hands near the frame from the Android proximity sensor, which only produces readings while the chip is in proximity mode. */
-class ProximityHand(context: Context, private val onHand: () -> Unit) : SensorEventListener {
+class ProximityHand(context: Context, private val onReading: (value: Float, atMs: Long, lateMs: Long) -> Unit) : SensorEventListener {
     companion object {
         /**
          * Whether a proximity reading means a hand is near. On the CD-3L501F the chip reports 0 for nothing there and 1 for a
@@ -43,7 +43,13 @@ class ProximityHand(context: Context, private val onHand: () -> Unit) : SensorEv
     fun start() { proximity?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) } }
     fun stop() = sensors.unregisterListener(this)
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.values.isNotEmpty() && handPresent(event.values[0])) onHand()
+        if (event.values.isEmpty()) return
+        // The time the sensor took the reading, so a busy moment on the slow frame does not stretch or squash a short hand. Where the
+        // sensor's clock is not the elapsed-realtime clock, use the time it reached us.
+        val received = android.os.SystemClock.elapsedRealtime()
+        val taken = event.timestamp / 1_000_000
+        val usable = kotlin.math.abs(received - taken) < 2_000
+        onReading(event.values[0], if (usable) taken else received, if (usable) (received - taken).coerceAtLeast(0) else 0L)
     }
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }

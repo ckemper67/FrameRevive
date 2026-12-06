@@ -15,6 +15,14 @@ object FrameGestures {
      * event, are ignored.
      */
     const val AFTER_BUTTON_MS = 1500L
+    /**
+     * A proximity reading of "near" must still be near this long before it counts as a hand. On 2026-12-06 the chip reported a hand
+     * with nobody there, often about 13 s after a switch to proximity mode, and lit the buttons. Measured from the raw readings, those
+     * false ones stayed near 5 to 8 ms; real passes of a hand stayed near 12 ms, 38 ms, and over 400 ms for a held hand. 10 ms is chosen
+     * because the two mistakes cost unequally: a blip that runs past it only lights the buttons for a minute, while a pass that is
+     * missed loses a gesture. Revisit when more passes and blips are logged (sensor/proximity events).
+     */
+    const val HAND_CONFIRM_MS = 10L
     /** Lenovo's original app waits a full second between accepted waves. */
     const val COOLDOWN_MS = 1000L
     /** 1 = next (left wave), -1 = previous (right wave), 0 = ignore. */

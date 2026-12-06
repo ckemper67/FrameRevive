@@ -18,6 +18,13 @@ class EventLogTest {
             "{\"seq\":2,\"t\":1000,\"cat\":\"gesture\",\"type\":\"next\"}"), log.lines())
     }
 
+    @Test fun anEventCanCarryTheTimeItHappenedInsteadOfTheTimeItWasWritten() {
+        val log = log()
+        log.emit("sensor", "proximity", mapOf("value" to 1.0f), at = 990L)
+        assertEquals("{\"seq\":1,\"t\":990,\"cat\":\"sensor\",\"type\":\"proximity\",\"value\":1.0}", log.lines().single())
+        assertEquals(990L, log.last("sensor", "proximity")!!.t)
+    }
+
     @Test fun textIsEscapedSoTheLogStaysOneJsonObjectPerLineInPlainAscii() {
         val log = log()
         log.emit("error", "x", mapOf("note" to "a \"quote\"\nnew line \\ café"))

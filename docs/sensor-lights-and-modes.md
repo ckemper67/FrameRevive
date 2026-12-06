@@ -103,6 +103,20 @@ The hand leaving: on 2026-12-06 a Star press at 12:14:39.296 was followed by a w
 
 Not covered: reaching for a button while the sensor has already been awake for more than 3 s (within 60 s of the last wave or press). Holding every wave in that direction would cover it, at the cost of a second's delay for that direction always.
 
+## False hand readings
+
+On 2026-12-06 the lights came on with nobody near. The chip's proximity reading flips to "near" for a few milliseconds with nothing there, often about 13 s after the switch to proximity mode and at other times too. The first logic switched to gesture mode on any near reading and so lit the buttons for a minute. The raw readings (`sensor/proximity` events, each with the phase and the time since the last mode switch) gave these durations:
+
+| Reading | Stayed near |
+|---|---|
+| false blip, nobody there | 5 ms, 7 ms, 8 ms |
+| real passes of a hand | 12 ms, 38 ms |
+| a held hand | over 400 ms |
+
+A near reading must now still be near 10 ms later (`FrameGestures.HAND_CONFIRM_MS`) before it counts as a hand, and a far reading in that time cancels it. 10 ms sits between the longest blip seen (8 ms) and the shortest real pass (12 ms). That is a thin margin from few samples, chosen because the two mistakes cost unequally: a blip that runs past it lights the buttons for a minute, but a missed pass loses a gesture. The duration is judged from the sensor's own timestamps, so a busy moment on the slow frame, which can deliver the near and the far together, does not turn a real pass into a blip. The sensor reports only near or far, so there is no distance to average.
+
+Each reading is logged as `sensor/proximity` with `t` set to the time the sensor took it (not the time the app wrote the line), `lateMs` (how late it reached the app), `phase`, `msSinceSwitch` (since the last mode change, by the sensor's clock) and, on a far reading, `nearForMs`, how long the hand had been near. So a pass or a blip can be read straight off the log. Revisit with more logged passes and blips: a time-weighted near fraction with two thresholds would be the next step if hands at the edge of the range flicker.
+
 ## Orientations
 
 Only the upside down portrait frame (display rotation 2) has been seen on hardware. Lenovo's key table is used for the other three and is unit tested only.
