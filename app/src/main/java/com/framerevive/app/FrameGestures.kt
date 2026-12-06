@@ -30,31 +30,6 @@ class FrameGestures {
     }
 }
 
-/**
- * A wave held back for [holdMs]. It runs when the time is up, unless [cancel] is called first (a front button went down: the hand
- * was reaching for it, not waving). A newer wave replaces one still waiting.
- */
-class WaveHold(
-    private val post: (Runnable, Long) -> Unit,
-    private val cancelPost: (Runnable) -> Unit,
-    private val holdMs: Long = FrameGestures.REACH_HOLD_MS,
-) {
-    private var waiting: Runnable? = null
-    val pending: Boolean get() = waiting != null
-    fun hold(run: () -> Unit) {
-        waiting?.let(cancelPost)
-        val r = object : Runnable { override fun run() { waiting = null; run() } }
-        waiting = r
-        post(r, holdMs)
-    }
-    /** Drops the waiting wave; true when there was one. */
-    fun cancel(): Boolean {
-        val r = waiting ?: return false
-        cancelPost(r); waiting = null
-        return true
-    }
-}
-
 /** History contains only photos actually displayed, never pending downloads or bitmaps. */
 class PhotoHistory<T>(private val capacity: Int = 60, private val key: (T) -> String) {
     init { require(capacity >= 2) }
