@@ -229,7 +229,6 @@ class MainActivity : Activity() {
     private val history = PhotoHistory<FrameSlide> { it.id }
     private val DATE_ON_PICTURE = "picture"
     private val DATE_UNDER_GROUP = "group"
-    private val gestures = FrameGestures()
     private var albumId = ""
     private var sharedLink = ""
     private var lastPhotoRecovery = 0L
@@ -253,11 +252,21 @@ class MainActivity : Activity() {
                 events.emit("sensor", "mode", mapOf("to" to if (proximity) "proximity" else "gesture", "why" to "$reason: $result"))
             }
             override fun lights(proximity: Boolean) { if (proximity) buttonFade.down() else buttonFade.up() }
-            override fun wave(action: Int, keyCode: Int) {
-                if (active && !closed && !sleeping && controls.visibility != View.VISIBLE && prefs.getBoolean("gestures", true)) performWave(action, keyCode)
+            override fun verdict(v: Verdict) {
+                events.emit("gesture", "verdict", mapOf("verdict" to v.kind.name.lowercase(), "reason" to v.reason?.name?.lowercase(), "detail" to v.detail,
+                    "keyCode" to v.keyCode, "rotation" to v.rotation, "action" to when { v.action > 0 -> "next"; v.action < 0 -> "previous"; else -> "none" },
+                    "phase" to v.phase.name.lowercase(), "msSinceButton" to v.msSinceButton, "msSinceHand" to v.msSinceHand, "resolvesHold" to v.resolvesHold))
+                if (v.kind == Verdict.Kind.ACT) performWave(v.action, v.keyCode)
             }
-            override fun note(type: String, fields: Map<String, Any?>) { events.emit("gesture", type, fields) }
-        }, { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }, { android.os.SystemClock.elapsedRealtime() }, gestures)
+        }, Readiness {
+            when {
+                !prefs.getBoolean("gestures", true) -> "gestures off"
+                !active || closed -> "not active"
+                sleeping -> "sleeping"
+                controls.visibility == View.VISIBLE -> "controls open"
+                else -> null
+            }
+        }, { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }, { android.os.SystemClock.elapsedRealtime() })
     }
     private val proximityHand by lazy { ProximityHand(this) { front.hand() } }
     private var manageUrl = ""
@@ -1426,7 +1435,7 @@ class MainActivity : Activity() {
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { proximityHand.stop(); front.stop(keepProximity = sleeping); events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { proximityHand.stop(); front.stop(); events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
@@ -1434,7 +1443,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         val rotation = windowManager.defaultDisplay.rotation
         if (event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode)) {
-            if (event.action == android.view.KeyEvent.ACTION_DOWN) front.buttonDown(event.keyCode, rotation)
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) front.buttonDown()
             else if (event.action == android.view.KeyEvent.ACTION_UP) front.buttonUp()
         }
         if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode) && active && !closed && !sleeping) {
@@ -1451,9 +1460,9 @@ class MainActivity : Activity() {
             return true
         }
         if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "gesture" && event.keyCode in 289..294) {
-            val accepting = prefs.getBoolean("gestures", true) && active && !closed && !sleeping && controls.visibility != View.VISIBLE
-            if (event.action == android.view.KeyEvent.ACTION_UP) front.gestureKeyUp(event.keyCode, rotation, event.isCanceled, accepting)
-            if (accepting) return true
+            if (event.action == android.view.KeyEvent.ACTION_UP) front.gestureKeyUp(event.keyCode, rotation, event.isCanceled)
+            // The key is ours to consume while gestures are on and the slideshow is showing; otherwise it takes its usual course.
+            if (prefs.getBoolean("gestures", true) && active && !closed && !sleeping && controls.visibility != View.VISIBLE) return true
         }
         return super.dispatchKeyEvent(event)
     }

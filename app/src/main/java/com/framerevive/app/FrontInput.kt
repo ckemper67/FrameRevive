@@ -1,61 +1,107 @@
 package com.framerevive.app
 
+/** Why a wave key release did not change the picture, or why a held wave was dropped. */
+enum class Reason {
+    CANCELED, NOT_IN_USE, ASLEEP,
+    /** Gestures are off, the controls are open, or the screen is not ready; the detail says which. */
+    SCREEN_BLOCKED,
+    /** The key has no meaning in this display rotation (an up or down wave in portrait, for instance). */
+    NO_ACTION,
+    /** A front button is down, or was a moment ago: the hand is leaving it. */
+    BUTTON_QUIET,
+    COOLDOWN,
+    /** A held wave was dropped because a front button went down: the hand was reaching for it. */
+    BUTTON_PRESSED,
+    /** A held wave was dropped because the screen stopped being in use, the frame went to sleep, or the sensor went quiet. */
+    STOPPED, SLEPT, WENT_QUIET,
+}
+
+/** What became of one wave key release. Every release produces exactly one, and a held wave later produces a second that resolves it. */
+data class Verdict(
+    val kind: Kind, val keyCode: Int, val rotation: Int,
+    /** 1 = next, -1 = previous, 0 = the key means nothing in this rotation. */
+    val action: Int,
+    val reason: Reason?, val detail: String?,
+    val phase: FrontInput.Phase,
+    val msSinceButton: Long?, val msSinceHand: Long?,
+    /** True when this resolves a wave that was held earlier. */
+    val resolvesHold: Boolean,
+) {
+    enum class Kind { ACT, HOLD, IGNORE }
+}
+
+/** Whether the screen is ready to act on a wave, asked each time a wave is judged. */
+fun interface Readiness {
+    /** Null when ready, else why not (gestures off, controls open, not active, and so on). */
+    fun blockedBy(): String?
+}
+
 /**
  * Everything that happens between the front sensor chip, the button lights, the wave keys and the front buttons, in one
  * place and with no Android types, so every rule can be tested by feeding it events (see docs/sensor-lights-and-modes.md).
  *
  * The chip is in gesture mode (it reports waves) or proximity mode (it reports only whether a hand is near), as in Lenovo's
- * app. The phases, for a frame that is in use:
+ * app. The phase says which, and how long it has been awake:
  *
- *   ACTIVE    gesture mode. Every wave acts at once. After [idleMs] without a wave or a button release: QUIET.
+ *   QUIET     proximity mode. No waves arrive. A hand: SETTLING. Where a start and scheduled sleep leave the chip.
  *   SETTLING  gesture mode, [settleMs] after a hand woke the sensor. The hand is still travelling, to a button perhaps, so a
  *             wave in the direction of the buttons is held for [holdMs]: a front button going down in that time drops it,
  *             otherwise it acts late. Other waves act at once. After [settleMs]: ACTIVE.
- * A wave while a front button is down, or [afterButtonMs] after the last button event, is the hand leaving the button and is
- * ignored, in every phase.
+ *   ACTIVE    gesture mode. After [idleMs] without a wave or a button release: QUIET.
  *
- *   QUIET     proximity mode. No waves arrive. A hand: SETTLING.
- *   SLEEPING  proximity mode, scheduled sleep. A hand is ignored. Waking: QUIET (nothing is switched).
+ * Alongside the phase, each with its own timer or flag:
+ *   in use    between [start] and [stop]; while not, nothing is timed and the lights are left alone. [stop] puts the chip back
+ *             in gesture mode unless the frame is asleep (then it stays in proximity mode, as the system expects).
+ *   asleep    scheduled sleep, from [sleep] to [wake]. A hand is ignored. Waking switches nothing.
+ *   button quiet   set by every front button event and cleared [afterButtonMs] later: a wave in this time is the hand leaving.
+ *   held wave one at most, waiting [holdMs].
  *
- * Besides the phase there is whether the screen is in use ([start] and [stop]). While it is not, nothing is timed and the lights
- * are left alone. A start is QUIET and dark; [stop] puts the chip back in gesture mode unless it is kept in proximity mode for sleep.
+ * Every wave key release is judged once, in this order, and the first rule that applies wins: canceled, not in use, asleep, screen
+ * blocked, no action in this rotation, button quiet, cooldown, then HOLD (the reach key while SETTLING) or ACT. The caller learns the
+ * verdict through [Effects.verdict]; a held wave later gets a second verdict that resolves it.
  *
  * The caller reports what happened and does what [Effects] asks. Timers go through [post] and [cancel].
  */
 class FrontInput(
     private val chip: SensorChip,
     private val effects: Effects,
+    private val readiness: Readiness,
     private val post: (Runnable, Long) -> Unit,
     private val cancel: (Runnable) -> Unit,
     private val now: () -> Long,
-    private val gestures: FrameGestures = FrameGestures(),
     private val idleMs: Long = 60_000,
     private val settleMs: Long = 3_000,
     private val holdMs: Long = FrameGestures.REACH_HOLD_MS,
     private val afterButtonMs: Long = FrameGestures.AFTER_BUTTON_MS,
+    private val cooldownMs: Long = FrameGestures.COOLDOWN_MS,
 ) {
     interface Effects {
         /** The chip was switched; [result] is what the service said. Called whether or not the screen is in use. */
         fun chipSwitched(proximity: Boolean, reason: String, result: String)
         /** The lights should fade up (gesture mode) or down (proximity mode). Only called while the screen is in use. */
         fun lights(proximity: Boolean)
-        /** Change the picture for this wave, now. The caller still decides whether the screen is ready for it. */
-        fun wave(action: Int, keyCode: Int)
-        /** Something for the log: a wave held back (`held`), or a held wave dropped (`ignored`). */
-        fun note(type: String, fields: Map<String, Any?>)
+        /** What became of a wave key release. An ACT is to change the picture now; the other kinds are for the log. */
+        fun verdict(v: Verdict)
     }
 
-    enum class Phase { ACTIVE, SETTLING, QUIET, SLEEPING }
+    enum class Phase { QUIET, SETTLING, ACTIVE }
 
     var phase = Phase.ACTIVE
         private set
-    /** True while the chip is in proximity mode. Kept across [stop] and [start] when asked, as the chip itself is. */
-    val inProximity: Boolean get() = phase == Phase.QUIET || phase == Phase.SLEEPING
+    /** True while the chip is in proximity mode. Kept across [stop] and [start] while asleep, as the chip itself is. */
+    val inProximity: Boolean get() = phase == Phase.QUIET
     private var inUse = false
-    private var held: Runnable? = null
+    private var asleep = false
+    private var buttonQuiet = false
+    private var held: Held? = null
+    private var lastActAt = Long.MIN_VALUE / 2
     private var lastButtonAt = Long.MIN_VALUE / 2
-    private val idle = Runnable { if (!inProximity) toProximity(Phase.QUIET, "idle") }
+    private var handAt = Long.MIN_VALUE / 2
+    private class Held(val action: Int, val keyCode: Int, val rotation: Int, val timer: Runnable)
+
+    private val idle = Runnable { if (phase != Phase.QUIET) toProximity(Phase.QUIET, "idle") }
     private val settled = Runnable { if (phase == Phase.SETTLING) phase = Phase.ACTIVE }
+    private val quietEnds = Runnable { buttonQuiet = false }
 
     /**
      * The screen is in use. The chip goes to proximity mode and the lights stay dark until a hand comes near, as after any quiet
@@ -64,75 +110,111 @@ class FrontInput(
      */
     fun start() {
         inUse = true
-        if (!inProximity) toProximity(Phase.QUIET, "start")
+        if (phase != Phase.QUIET) toProximity(Phase.QUIET, "start")
     }
 
-    /** The screen is not in use. Leaves the chip in gesture mode, which is how the system expects to find it, unless [keepProximity]. */
-    fun stop(keepProximity: Boolean = false) {
+    /** The screen is not in use. Leaves the chip in gesture mode, which is how the system expects to find it, unless the frame is asleep. */
+    fun stop() {
         inUse = false
-        cancel(idle); cancel(settled); dropHeld()
-        if (!(keepProximity && inProximity)) toGesture(Phase.ACTIVE, "stop")
+        cancel(idle); cancel(settled); cancel(quietEnds); buttonQuiet = false
+        dropHeld(Reason.STOPPED)
+        if (!(asleep && phase == Phase.QUIET)) toGesture(Phase.ACTIVE, "stop")
     }
 
     /** Scheduled sleep began: proximity mode, as Lenovo's app does. Safe to call while stopped. */
     fun sleep() {
-        dropHeld()
-        if (inProximity) phase = Phase.SLEEPING else toProximity(Phase.SLEEPING, "sleep")
+        asleep = true
+        dropHeld(Reason.SLEPT)
+        if (phase != Phase.QUIET) toProximity(Phase.QUIET, "sleep")
     }
 
     /** The frame woke. Nothing is switched; the next hand brings the chip back to gesture mode. */
-    fun wake() { if (phase == Phase.SLEEPING) phase = Phase.QUIET }
+    fun wake() { asleep = false }
 
     /** The proximity sensor saw a hand. In proximity mode, and awake, that is the cue to go back to gesture mode. */
     fun hand() {
-        if (!inUse || phase != Phase.QUIET) return
+        if (!inUse || asleep || phase != Phase.QUIET) return
+        handAt = now()
         toGesture(Phase.SETTLING, "hand")
         post(settled, settleMs)
     }
 
-    /** A wave key was released. [accepting] is whether the screen is ready to act on it (gestures on, controls closed, and so on). */
-    fun gestureKeyUp(keyCode: Int, rotation: Int, canceled: Boolean, accepting: Boolean) {
+    /** A wave key was released. */
+    fun gestureKeyUp(keyCode: Int, rotation: Int, canceled: Boolean) {
         if (keyCode in 289..292) activity()
-        if (!accepting || canceled) return
-        val sinceButton = now() - lastButtonAt
-        if (sinceButton < afterButtonMs) {
-            effects.note("ignored", mapOf("reason" to "hand leaving a button", "keyCode" to keyCode, "rotation" to rotation, "msSinceButton" to sinceButton))
-            return
+        val action = FrameGestures.direction(keyCode, rotation)
+        val blocked: Pair<Reason, String?>? = when {
+            canceled -> Reason.CANCELED to null
+            !inUse -> Reason.NOT_IN_USE to null
+            asleep -> Reason.ASLEEP to null
+            else -> readiness.blockedBy()?.let { Reason.SCREEN_BLOCKED to it }
         }
-        val action = gestures.accept(keyCode, rotation, now())
-        if (action == 0) return
+        val reason: Pair<Reason, String?>? = blocked ?: when {
+            action == 0 -> Reason.NO_ACTION to null
+            buttonQuiet -> Reason.BUTTON_QUIET to null
+            held != null || now() - lastActAt < cooldownMs -> Reason.COOLDOWN to null
+            else -> null
+        }
+        if (reason != null) { say(Verdict.Kind.IGNORE, keyCode, rotation, action, reason.first, reason.second, false); return }
         if (keyCode == FrameGestures.REACH_KEY && phase == Phase.SETTLING) hold(action, keyCode, rotation)
-        else effects.wave(action, keyCode)
+        else act(action, keyCode, rotation, false)
     }
 
     /** A front button went down. A held wave was a hand reaching for it. */
-    fun buttonDown(keyCode: Int, rotation: Int) {
-        lastButtonAt = now()
-        if (dropHeld()) effects.note("ignored", mapOf("reason" to "a button was pressed", "keyCode" to keyCode, "rotation" to rotation))
+    fun buttonDown() {
+        armQuiet()
+        dropHeld(Reason.BUTTON_PRESSED)
     }
 
     /** A front button was released. */
-    fun buttonUp() { lastButtonAt = now(); activity() }
+    fun buttonUp() { armQuiet(); activity() }
+
+    private fun armQuiet() {
+        if (!inUse) return
+        lastButtonAt = now()
+        buttonQuiet = true
+        cancel(quietEnds); post(quietEnds, afterButtonMs)
+    }
 
     /** Keeps the chip in gesture mode for another [idleMs]. Ignored in proximity mode. */
     private fun activity() {
-        if (!inUse || inProximity) return
+        if (!inUse || phase == Phase.QUIET) return
         cancel(idle); post(idle, idleMs)
     }
 
-    private fun hold(action: Int, keyCode: Int, rotation: Int) {
-        dropHeld()
-        effects.note("held", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to keyCode, "rotation" to rotation, "ms" to holdMs))
-        val r = Runnable { held = null; if (inUse && phase != Phase.SLEEPING) effects.wave(action, keyCode) }
-        held = r
-        post(r, holdMs)
+    private fun act(action: Int, keyCode: Int, rotation: Int, afterHold: Boolean) {
+        lastActAt = now()
+        say(Verdict.Kind.ACT, keyCode, rotation, action, null, null, afterHold)
     }
 
-    /** Drops the waiting wave without a trace; true when there was one. */
-    private fun dropHeld(): Boolean {
-        val r = held ?: return false
-        cancel(r); held = null
+    private fun hold(action: Int, keyCode: Int, rotation: Int) {
+        say(Verdict.Kind.HOLD, keyCode, rotation, action, null, null, false)
+        val timer = Runnable {
+            held = null
+            val why: Pair<Reason, String?>? = when {
+                !inUse -> Reason.NOT_IN_USE to null
+                asleep -> Reason.ASLEEP to null
+                else -> readiness.blockedBy()?.let { Reason.SCREEN_BLOCKED to it } ?: if (buttonQuiet) Reason.BUTTON_QUIET to null else null
+            }
+            if (why != null) say(Verdict.Kind.IGNORE, keyCode, rotation, action, why.first, why.second, true)
+            else act(action, keyCode, rotation, true)
+        }
+        held = Held(action, keyCode, rotation, timer)
+        post(timer, holdMs)
+    }
+
+    /** Drops the waiting wave, saying why; true when there was one. */
+    private fun dropHeld(why: Reason): Boolean {
+        val h = held ?: return false
+        cancel(h.timer); held = null
+        say(Verdict.Kind.IGNORE, h.keyCode, h.rotation, h.action, why, null, true)
         return true
+    }
+
+    private fun say(kind: Verdict.Kind, keyCode: Int, rotation: Int, action: Int, reason: Reason?, detail: String?, resolvesHold: Boolean) {
+        val t = now()
+        effects.verdict(Verdict(kind, keyCode, rotation, action, reason, detail, phase,
+            (t - lastButtonAt).takeIf { lastButtonAt > Long.MIN_VALUE / 4 }, (t - handAt).takeIf { handAt > Long.MIN_VALUE / 4 }, resolvesHold))
     }
 
     private fun toGesture(to: Phase, reason: String) {
@@ -147,7 +229,8 @@ class FrontInput(
     private fun toProximity(to: Phase, reason: String) {
         val result = chip.proximityOn()
         phase = to
-        cancel(idle); cancel(settled); dropHeld()
+        cancel(idle); cancel(settled)
+        dropHeld(Reason.WENT_QUIET)
         effects.chipSwitched(true, reason, result)
         if (inUse) effects.lights(true)
     }

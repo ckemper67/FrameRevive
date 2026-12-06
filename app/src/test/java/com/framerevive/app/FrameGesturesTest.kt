@@ -16,14 +16,6 @@ class FrameGesturesTest {
         assertEquals(0,FrameGestures.direction(24,1))
         assertEquals(0,FrameGestures.direction(291,4))
     }
-    @Test fun cooldownFiltersDoubleWavesButDoesNotConsumeIgnoredKeys() {
-        val g=FrameGestures()
-        assertEquals(1,g.accept(291,1,1))
-        assertEquals("Lenovo's app waits a full second",0,g.accept(292,1,1000))
-        assertEquals(0,g.accept(289,1,1001))
-        assertEquals(-1,g.accept(292,1,1001))
-        assertEquals(1,g.accept(291,1,2001))
-    }
     @Test fun previousAndForwardReturnActuallyDisplayedPhotos() {
         val h=PhotoHistory<String> {it}
         assertNull(h.previous());assertNull(h.next())
