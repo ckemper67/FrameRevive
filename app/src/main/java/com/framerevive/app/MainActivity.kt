@@ -1426,7 +1426,7 @@ class MainActivity : Activity() {
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); proximityHand.stop(); front.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { proximityHand.stop(); front.stop(keepProximity = sleeping); events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
