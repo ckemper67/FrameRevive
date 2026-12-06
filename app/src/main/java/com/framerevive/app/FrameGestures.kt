@@ -5,11 +5,13 @@ class FrameGestures {
     private var lastAccepted: Long? = null
     fun accept(keyCode: Int, rotation: Int, now: Long): Int {
         val action = direction(keyCode, rotation)
-        if (action == 0 || lastAccepted?.let { now - it < 800 } == true) return 0
+        if (action == 0 || lastAccepted?.let { now - it < COOLDOWN_MS } == true) return 0
         lastAccepted = now
         return action
     }
     companion object {
+        /** Lenovo's original app waits a full second between accepted waves. */
+        const val COOLDOWN_MS = 1000L
         /** 1 = next (left wave), -1 = previous (right wave), 0 = ignore. */
         fun direction(keyCode: Int, rotation: Int): Int = when (rotation) {
             0 -> when (keyCode) { 289 -> -1; 290 -> 1; else -> 0 }

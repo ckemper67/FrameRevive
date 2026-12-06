@@ -1,71 +1,62 @@
 package com.framerevive.app
 
 import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.os.Handler
-import android.os.Looper
 
-/**
- * How long the front buttons stay awake after a touch, a key press or a hand movement near the frame (the lights are on
- * for the same time). A hand movement that finds them asleep only wakes them: see [FrameButtonLights.isAwake].
- */
-class ButtonWake(private val windowMs: Long = 8000) {
-    private var until = 0L
-    fun touch(now: Long) { until = now + windowMs }
-    fun awake(now: Long) = now < until
+/** The button lights, as Lenovo's "led" system service offers them. Each returns a short text for the log. */
+interface LightChip {
+    fun on(percent: Int): String
+    fun off(): String
+}
+
+/** Calls the Lenovo "led" service by reflection. The lights are separate from the display backlight. */
+class LedChip(context: Context) : LightChip {
+    private val manager = runCatching { context.getSystemService("led") }.getOrNull()
+    override fun on(percent: Int) = call("LedOn", percent)
+    override fun off() = call("LedOff", null)
+    private fun call(name: String, percent: Int?): String {
+        val m = manager ?: return "no led service"
+        return try {
+            if (percent == null) m.javaClass.getMethod(name).invoke(m).toString()
+            else m.javaClass.getMethod(name, Int::class.javaPrimitiveType).invoke(m, percent).toString()
+        } catch (e: Exception) {
+            android.util.Log.w("FrameReviveLights", "Button light control unavailable on this firmware")
+            "${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
 }
 
 /**
- * Lenovo button LEDs are separate from the display backlight. They come on for a key press, a touch and a hand movement
- * the gesture sensor reports. The frame's proximity sensor is also listened to, for firmware where it works, but on the
- * tested CD-3L501F it never reports: it registers fine (binary, on change, no permission needed) and gives no event
- * even with a palm on the glass (checked 2026-11-27).
+ * Fades the button lights the way Lenovo's app does: 5 percent every 100 ms, so about 2 seconds from dark to full or back.
+ * [up] runs while the sensor is in gesture mode, [down] when it drops to proximity mode. A fade starts from the last level sent,
+ * so a hand arriving part way through a fade-out turns round from there. The lights come on for a wave and go out when waves
+ * stop counting; there is no timer of their own.
  */
-class FrameButtonLights(context: Context) : SensorEventListener {
-    private val handler = Handler(Looper.getMainLooper())
-    private val sensors = context.getSystemService(SensorManager::class.java)
-    private val proximity = sensors.getDefaultSensor(Sensor.TYPE_PROXIMITY)
-    private val manager = runCatching { context.getSystemService("led") }.getOrNull()
-    private var enabled = false
-    private var lit = false
-    private val wake = ButtonWake()
-    /** True while the buttons are awake. Tracked here, not from the LED, so a firmware without the LED service still works. */
-    fun isAwake() = wake.awake(android.os.SystemClock.uptimeMillis())
-    private val off = Runnable { setLight(false) }
-    private fun setLight(on: Boolean) {
-        if (manager == null) return
-        try {
-            if (on) manager.javaClass.getMethod("LedOn", Int::class.javaPrimitiveType).invoke(manager, 100)
-            else manager.javaClass.getMethod("LedOff").invoke(manager)
-            lit = on
-        } catch (_: Exception) {
-            android.util.Log.w("FrameReviveLights", "Button light control unavailable on this firmware")
-        }
+class ButtonFade(
+    private val chip: LightChip,
+    private val post: (Runnable, Long) -> Unit,
+    private val cancel: (Runnable) -> Unit,
+    private val stepMs: Long = 100,
+    private val step: Int = 5,
+) {
+    /** The last brightness sent, in percent. */
+    var level = 0
+        private set
+    private var next = 0
+    private val tickUp: Runnable = Runnable {
+        send(next); next += step
+        if (next <= 100) post(tickUp, stepMs)
     }
-    fun start() {
-        if (enabled) return
-        enabled = true
-        setLight(false)
-        proximity?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL) }
+    private val tickDown: Runnable = Runnable {
+        send(next); next -= step
+        if (next > 0) post(tickDown, stepMs) else chip.off()
     }
-    fun touch() {
-        if (!enabled) return
-        wake.touch(android.os.SystemClock.uptimeMillis())
-        if (!lit) setLight(true)
-        handler.removeCallbacks(off)
-        handler.postDelayed(off, 8000)
-    }
-    fun stop() {
-        enabled = false
-        sensors.unregisterListener(this)
-        handler.removeCallbacks(off)
-        setLight(false)
-    }
-    override fun onSensorChanged(event: SensorEvent) {
-        if (event.values.isNotEmpty() && event.values[0] < (proximity?.maximumRange ?: 0f)) touch()
-    }
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    private fun send(percent: Int) { level = percent; chip.on(percent) }
+
+    /** Full brightness at once (Lenovo's app does this at start), or dark when the chip is in proximity mode. */
+    fun start(proximity: Boolean) { cancelFades(); if (proximity) chip.off() else send(100) }
+    fun up() { cancelFades(); next = level; post(tickUp, stepMs) }
+    fun down() { cancelFades(); next = level; post(tickDown, stepMs) }
+    /** Dark at once and no fade left running. */
+    fun stop() { cancelFades(); chip.off() }
+    private fun cancelFades() { cancel(tickUp); cancel(tickDown) }
 }

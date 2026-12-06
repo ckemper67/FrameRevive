@@ -172,8 +172,7 @@ class MainActivity : Activity() {
     private lateinit var holidayBorder: HolidayBorderView
     private lateinit var image: FramePhotoView
     /** Set when a hand movement found the buttons asleep, until its key is released; that movement changes no picture. */
-    private var gestureWokeButtons = false
-    private var waveSlide = 0
+        private var waveSlide = 0
     private var waveSlideAt = 0L
     @Volatile private var photoLoading = false
     private lateinit var pausedBadge: TextView
@@ -246,7 +245,13 @@ class MainActivity : Activity() {
     private var localName: FrameLocalName? = null
     private var stableUrl = ""
     private var controlsUntil = 0L
-    private val buttonLights by lazy { FrameButtonLights(this) }
+    private val buttonFade by lazy { ButtonFade(LedChip(this), { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }) }
+    private val sensorMode by lazy {
+        FrameSensorMode(TSensorChip(this), { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) },
+            log = { to, why -> events.emit("sensor", "mode", mapOf("to" to to, "why" to why)) },
+            onMode = { proximity -> if (proximity) buttonFade.down() else buttonFade.up() })
+    }
+    private val proximityHand by lazy { ProximityHand(this) { sensorMode.handNear() } }
     private var manageUrl = ""
     private var tlsFingerprint = ""
     @Volatile private var setupMessage = "Connect a Google Photos album link that opens without signing in."
@@ -796,6 +801,7 @@ class MainActivity : Activity() {
             return
         }
         sleeping = shouldSleep
+        if (sleeping) sensorMode.sleep() else sensorMode.wake()
         night.visibility = if (sleeping) View.VISIBLE else View.GONE
         handler.removeCallbacks(advance)
         if (sleeping) { image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); generation++; FramePower.sleep(this) } else if (active && (!playbackPaused || !displayed)) showNext()
@@ -1386,25 +1392,24 @@ class MainActivity : Activity() {
         AmbientBrightness.report(prefs.getBoolean("ambient", true), brightnessCurve, rawLux, lightSmoother.lux, shownBrightness, prefs.getInt("brightness", 55))
     override fun onResume() {
         super.onResume(); active = true; enterFullscreen()
-        buttonLights.start(); startLightSensor()
+        startLightSensor(); buttonFade.start(sensorMode.proximity); sensorMode.start(); proximityHand.start()
         setShowWhenLocked(true); setTurnScreenOn(true)
         if (intent.action == FramePower.WAKE || intent.action == FramePower.SLEEP)
             FramePower.record(this, "Scheduled display resumed")
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonLights.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); proximityHand.stop(); sensorMode.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { buttonLights.touch(); if (controls.visibility == View.VISIBLE) showControls() }
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
     }
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        // As in Lenovo's app, only a wave or a button release keeps the sensor in gesture mode; touches and presses do not.
+        if (event.action == android.view.KeyEvent.ACTION_UP &&
+            ((event.device?.name == "gesture" && event.keyCode in 289..292) ||
+             (event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode)))) sensorMode.activity()
         if (event.action == android.view.KeyEvent.ACTION_DOWN) {
-            // A hand moving towards the buttons looks like a wave to the gesture sensor. When the buttons are asleep that
-            // first movement only wakes (lights) them, so reaching for a button does not change the picture; waves count
-            // for as long as the buttons stay awake.
-            if (event.device?.name == "gesture") gestureWokeButtons = !buttonLights.isAwake()
-            buttonLights.touch()
         }
         if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode) && active && !closed && !sleeping) {
             val now = android.os.SystemClock.elapsedRealtime()
@@ -1421,7 +1426,6 @@ class MainActivity : Activity() {
         }
         if (android.os.Build.MODEL == "Lenovo CD-3L501F" && event.device?.name == "gesture" && event.keyCode in 289..294 &&
             prefs.getBoolean("gestures", true) && active && !closed && !sleeping && controls.visibility != View.VISIBLE) {
-            if (gestureWokeButtons) { if (event.action == android.view.KeyEvent.ACTION_UP) gestureWokeButtons = false; return true }
             if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
                 val action = gestures.accept(event.keyCode, windowManager.defaultDisplay.rotation, android.os.SystemClock.elapsedRealtime())
                 if (action != 0) {
