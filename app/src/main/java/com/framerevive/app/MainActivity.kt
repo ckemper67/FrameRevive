@@ -64,7 +64,7 @@ class MainActivity : Activity() {
         val landed=placeholderPhotos.values.filter { cached(it).exists() }
         if(landed.isEmpty()) return
         placeholderPhotos.keys.removeAll(landed.map { it.id }.toSet())
-        handler.post { if(!closed) lastSlide?.let { showSlide(it, fromHistory=true) } }
+        handler.post { if(!closed) lastSlide?.let { slideCause = "redisplay"; showSlide(it, fromHistory=true) } }
     }
 
     /** Records where the UI thread is stuck, so a freeze can be diagnosed from the controls page. */
@@ -288,6 +288,8 @@ class MainActivity : Activity() {
     private var tlsFingerprint = ""
     @Volatile private var setupMessage = "Connect a Google Photos album link that opens without signing in."
     @Volatile private var albumSwitching = false
+    /** What asked for the next slide change, for the log: the timer unless a caller says otherwise. Read and reset when the slide starts to load. */
+    @Volatile private var slideCause = "timer"
     private val advance = Runnable { if (!playbackPaused) showNext() }
     private val hide = Runnable { if (displayed) controls.visibility = View.GONE }
     private val refresh = object : Runnable {
@@ -389,8 +391,8 @@ class MainActivity : Activity() {
             return Button(this).apply { text = label; maxLines = 1; setOnClickListener { action(); showControls() } }
                 .also { buttons.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) }
         }
-        button("Previous") { showPrevious() }
-        button("Next") { handler.removeCallbacks(advance); showNext() }
+        button("Previous") { slideCause = "controls"; showPrevious() }
+        button("Next") { handler.removeCallbacks(advance); slideCause = "controls"; showNext() }
         pauseButton = button(if (playbackPaused) "Resume" else "Pause") { setPlaybackPaused(!playbackPaused, "controls") }
         button("Favorite") {
             val answer = favoriteSlide("controls")
@@ -779,8 +781,8 @@ class MainActivity : Activity() {
 
     private fun performFrontAction(action: FrameButtons.Action) {
         when (action) {
-            FrameButtons.Action.NEXT -> showNext()
-            FrameButtons.Action.PREVIOUS -> showPrevious()
+            FrameButtons.Action.NEXT -> { slideCause = "plus button"; showNext() }
+            FrameButtons.Action.PREVIOUS -> { slideCause = "minus button"; showPrevious() }
             FrameButtons.Action.TOGGLE_PAUSE -> setPlaybackPaused(!playbackPaused, "star button")
             FrameButtons.Action.TOGGLE_FAVORITE -> favoriteSlide("star button")
             FrameButtons.Action.CONTROLS -> showControls()
@@ -1146,6 +1148,7 @@ class MainActivity : Activity() {
         photoLoading = loading
     }
     private fun showSlide(slide: FrameSlide, fromHistory: Boolean = false) {
+        val cause = slideCause; slideCause = "timer"
         val ticket = ++generation
         setPhotoLoading(true)
         images.execute {
@@ -1158,7 +1161,7 @@ class MainActivity : Activity() {
                     if (ensureMd5(photo) != null && duplicates.recentTwin(photo.id, { playHistory[it]?.lastShownMs }, System.currentTimeMillis()) != null) {
                         duplicateRun++; duplicatesSkipped++
                         events.emit("slide", "skipped", mapOf("reason" to "duplicate_twin", "id" to photo.id, "run" to duplicateRun))
-                        handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); showNext() } }
+                        handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); slideCause = cause; showNext() } }
                         return@execute
                     }
                 }
@@ -1179,7 +1182,7 @@ class MainActivity : Activity() {
                         b.recycle(); misfitRun++
                         events.emit("slide", "skipped", mapOf("reason" to "misfit", "id" to slide.photos.first().id, "run" to misfitRun, "w" to b.width, "h" to b.height,
                             "crop" to FrameFill.crop(b.width, b.height, d.widthPixels, d.heightPixels), "limit" to FrameFill.MAX_CROP + FrameFill.ROUNDING))
-                        handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); showNext() } }
+                        handler.post { if (!closed && active && ticket == generation) { setPhotoLoading(false); slideCause = cause; showNext() } }
                         return@execute
                     }
                 }
@@ -1208,7 +1211,7 @@ class MainActivity : Activity() {
                     multiPreview = preview; collageJpeg = full; shownAt = System.currentTimeMillis()
                     tilePanels = tiles?.first ?: emptyList(); tileScale = tiles?.second ?: 1f; tileRects = rects
                     markDisplayed(slide,fromHistory)
-                    events.emit("slide", "shown", mapOf("mode" to slide.mode.name, "fromHistory" to fromHistory, "photos" to slide.photos.map(::photoTrail)))
+                    events.emit("slide", "shown", mapOf("mode" to slide.mode.name, "cause" to cause, "fromHistory" to fromHistory, "photos" to slide.photos.map(::photoTrail)))
                     duplicateRun = 0; misfitRun = 0
                     backfillScores()
                     displayed = true; failures = 0
@@ -1290,7 +1293,7 @@ class MainActivity : Activity() {
                         photos = combined.photos; photosByRecency = byRecency; rebuild(); planPreloads()
                         setupMessage = "Connected${if (targetShared.isNotBlank()) " through shared link (no account cookies)" else ""}. Displaying $title (${combined.photos.size} photos)."
                         status.text = "$title · ${combined.photos.size} photos\nUpdated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())} · checks hourly"
-                        if ((!displayed || changingAlbum || hasAdditions) && active && (!playbackPaused || !displayed || changingAlbum)) showNext()
+                        if ((!displayed || changingAlbum || hasAdditions) && active && (!playbackPaused || !displayed || changingAlbum)) { slideCause = "album change"; showNext() }
                     }
                 }
             } catch (e: Exception) {
@@ -1448,7 +1451,7 @@ class MainActivity : Activity() {
         if (intent.action == FramePower.WAKE || intent.action == FramePower.SLEEP)
             FramePower.record(this, "Scheduled display resumed")
         FramePower.schedule(this)
-        checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
+        checkSchedule(force = true); if (!playbackPaused || !displayed) { slideCause = "resume"; showNext() }; planPreloads(); checkAlbumCount()
     }
     override fun onPause() { proximityHand.stop(); front.stop(); events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -1486,6 +1489,7 @@ class MainActivity : Activity() {
         events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to keyCode, "rotation" to windowManager.defaultDisplay.rotation))
         // Next is a wave to the left, which moves the picture left; previous is a wave to the right.
         waveSlide = -action.coerceIn(-1, 1); waveSlideAt = android.os.SystemClock.uptimeMillis()
+        slideCause = "wave"
         if (action > 0) showNext() else showPrevious()
     }
     private fun updateHoliday() {
@@ -1751,6 +1755,7 @@ class MainActivity : Activity() {
                                 val plan=chooser.previewCollage(ctx,count)
                                 if(plan.photos.size in CollageCadence.MIN_PHOTOS..CollageCadence.MAX_PHOTOS) {
                                     handler.removeCallbacks(advance)
+                                    slideCause = "preview"
                                     showSlide(FrameSlide(plan.photos),fromHistory=true)
                                     prefs.edit().putString("previewNote", plan.notes.joinToString("; ") + " -> ${plan.themeId} ${plan.photos.size}").apply()
                                     return@post
@@ -1784,8 +1789,8 @@ class MainActivity : Activity() {
                 "checkFavoritesAlbum" -> if (favoriteAlbumLink.isBlank()) "No favorites album is connected." else { syncFavoriteAlbum(); "Checking the favorites album again." }
                 "pause" -> { handler.post { setPlaybackPaused(true, "web") }; "Slideshow paused." }
                 "resume" -> { handler.post { setPlaybackPaused(false, "web") }; "Slideshow resumed." }
-                "next" -> { handler.post { showNext() }; "Advancing to the next photo." }
-                "previous" -> { handler.post { showPrevious() }; "Returning to the previous displayed photo, if available." }
+                "next" -> { handler.post { slideCause = "web"; showNext() }; "Advancing to the next photo." }
+                "previous" -> { handler.post { slideCause = "web"; showPrevious() }; "Returning to the previous displayed photo, if available." }
                 "refresh" -> { handler.post { sync(); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }
                 else -> "Unknown action."
             }
