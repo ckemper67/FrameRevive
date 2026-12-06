@@ -17,6 +17,12 @@ class FrameGestures {
         const val REACH_KEY = 289
         /** How long such a wave is held back, to see whether it was a hand reaching for a button (the press came 0.74 s later when seen). */
         const val REACH_HOLD_MS = 1000L
+        /**
+         * A hand leaving a front button looks like a wave in the opposite direction to the reach (seen on 2026-12-06: a wave to the
+         * right 0.7 s after a Star press moved the picture away). Waves while a button is down, and this long after the last button
+         * event, are ignored.
+         */
+        const val AFTER_BUTTON_MS = 1500L
         /** Lenovo's original app waits a full second between accepted waves. */
         const val COOLDOWN_MS = 1000L
         /** 1 = next (left wave), -1 = previous (right wave), 0 = ignore. */

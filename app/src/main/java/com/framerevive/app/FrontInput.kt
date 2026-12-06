@@ -11,11 +11,14 @@ package com.framerevive.app
  *   SETTLING  gesture mode, [settleMs] after a hand woke the sensor. The hand is still travelling, to a button perhaps, so a
  *             wave in the direction of the buttons is held for [holdMs]: a front button going down in that time drops it,
  *             otherwise it acts late. Other waves act at once. After [settleMs]: ACTIVE.
+ * A wave while a front button is down, or [afterButtonMs] after the last button event, is the hand leaving the button and is
+ * ignored, in every phase.
+ *
  *   QUIET     proximity mode. No waves arrive. A hand: SETTLING.
  *   SLEEPING  proximity mode, scheduled sleep. A hand is ignored. Waking: QUIET (nothing is switched).
  *
  * Besides the phase there is whether the screen is in use ([start] and [stop]). While it is not, nothing is timed and the lights
- * are left alone; [stop] puts the chip back in gesture mode unless it is kept in proximity mode for sleep.
+ * are left alone. A start is QUIET and dark; [stop] puts the chip back in gesture mode unless it is kept in proximity mode for sleep.
  *
  * The caller reports what happened and does what [Effects] asks. Timers go through [post] and [cancel].
  */
@@ -29,6 +32,7 @@ class FrontInput(
     private val idleMs: Long = 60_000,
     private val settleMs: Long = 3_000,
     private val holdMs: Long = FrameGestures.REACH_HOLD_MS,
+    private val afterButtonMs: Long = FrameGestures.AFTER_BUTTON_MS,
 ) {
     interface Effects {
         /** The chip was switched; [result] is what the service said. Called whether or not the screen is in use. */
@@ -49,13 +53,18 @@ class FrontInput(
     val inProximity: Boolean get() = phase == Phase.QUIET || phase == Phase.SLEEPING
     private var inUse = false
     private var held: Runnable? = null
+    private var lastButtonAt = Long.MIN_VALUE / 2
     private val idle = Runnable { if (!inProximity) toProximity(Phase.QUIET, "idle") }
     private val settled = Runnable { if (phase == Phase.SETTLING) phase = Phase.ACTIVE }
 
-    /** The screen is in use. The chip goes to gesture mode, unless it is still in proximity mode from sleep. */
+    /**
+     * The screen is in use. The chip goes to proximity mode and the lights stay dark until a hand comes near, as after any quiet
+     * spell (Lenovo's app starts lit, which leaves the buttons on for a minute with nobody there). If it is still in proximity
+     * mode from sleep, nothing is switched.
+     */
     fun start() {
         inUse = true
-        if (!inProximity) toGesture(Phase.ACTIVE, "start")
+        if (!inProximity) toProximity(Phase.QUIET, "start")
     }
 
     /** The screen is not in use. Leaves the chip in gesture mode, which is how the system expects to find it, unless [keepProximity]. */
@@ -85,6 +94,11 @@ class FrontInput(
     fun gestureKeyUp(keyCode: Int, rotation: Int, canceled: Boolean, accepting: Boolean) {
         if (keyCode in 289..292) activity()
         if (!accepting || canceled) return
+        val sinceButton = now() - lastButtonAt
+        if (sinceButton < afterButtonMs) {
+            effects.note("ignored", mapOf("reason" to "hand leaving a button", "keyCode" to keyCode, "rotation" to rotation, "msSinceButton" to sinceButton))
+            return
+        }
         val action = gestures.accept(keyCode, rotation, now())
         if (action == 0) return
         if (keyCode == FrameGestures.REACH_KEY && phase == Phase.SETTLING) hold(action, keyCode, rotation)
@@ -93,11 +107,12 @@ class FrontInput(
 
     /** A front button went down. A held wave was a hand reaching for it. */
     fun buttonDown(keyCode: Int, rotation: Int) {
+        lastButtonAt = now()
         if (dropHeld()) effects.note("ignored", mapOf("reason" to "a button was pressed", "keyCode" to keyCode, "rotation" to rotation))
     }
 
     /** A front button was released. */
-    fun buttonUp() = activity()
+    fun buttonUp() { lastButtonAt = now(); activity() }
 
     /** Keeps the chip in gesture mode for another [idleMs]. Ignored in proximity mode. */
     private fun activity() {

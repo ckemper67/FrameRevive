@@ -1419,7 +1419,7 @@ class MainActivity : Activity() {
         AmbientBrightness.report(prefs.getBoolean("ambient", true), brightnessCurve, rawLux, lightSmoother.lux, shownBrightness, prefs.getInt("brightness", 55))
     override fun onResume() {
         super.onResume(); active = true; enterFullscreen()
-        startLightSensor(); buttonFade.start(front.inProximity); front.start(); proximityHand.start()
+        startLightSensor(); front.start(); buttonFade.start(front.inProximity); proximityHand.start()
         setShowWhenLocked(true); setTurnScreenOn(true)
         if (intent.action == FramePower.WAKE || intent.action == FramePower.SLEEP)
             FramePower.record(this, "Scheduled display resumed")
