@@ -51,8 +51,11 @@ class FrameSensorMode(
     private val idleMs: Long = 60_000,
     private val log: (String, String) -> Unit = { _, _ -> },
     private val onMode: (proximity: Boolean) -> Unit = {},
+    private val now: () -> Long = { 0L },
+    private val settleMs: Long = 3_000,
 ) {
     private var running = false
+    private var settleUntil = Long.MIN_VALUE
     private var sleeping = false
     /** True while the chip is in proximity mode. Kept across [stop] and [start] when asked, as the chip itself is. */
     var proximity = false
@@ -81,7 +84,15 @@ class FrameSensorMode(
     fun handNear() {
         if (!running || !proximity || sleeping) return
         switch(toProximity = false, reason = "hand")
+        settleUntil = now() + settleMs
     }
+
+    /**
+     * True for [settleMs] after a hand woke the sensor. The hand that did it is still on its way, to a button perhaps, and
+     * its next movement would read as a wave: Lenovo's app has this gap, and a Star press lands on the picture the wave
+     * has just replaced. A wave in the direction of the buttons is held back in this time (see [WaveHold]).
+     */
+    fun settling(): Boolean = running && now() < settleUntil
 
     /** The frame went to sleep (scheduled sleep): proximity mode, as Lenovo's app does. Safe to call while stopped. */
     fun sleep() {

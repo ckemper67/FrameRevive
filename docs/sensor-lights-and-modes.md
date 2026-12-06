@@ -75,12 +75,32 @@ FrameRevive follows Lenovo's design (`FrameSensorMode`, `ButtonFade`, `Proximity
 - **Activity:** only the key release of a wave (289..292) or of Plus, Minus or Star restarts the 60 s timer. Touches do not.
 - **Sleep:** scheduled sleep switches to proximity mode. A hand while asleep is ignored. Waking switches nothing; the chip stays in proximity mode until a hand comes near. When the app pauses for sleep it leaves the chip in proximity mode and starts again without switching; any other pause restores gesture mode, so the chip is never left in proximity mode with nothing watching it.
 - **Lights:** full brightness at start, then fade up (gesture mode) and down (proximity mode), 5 percent every 100 ms from the last level sent. No separate light timer. Touches, key presses and waves do not light them by themselves.
+- **Hold (not in Lenovo's app):** for 3 s after a hand wakes the sensor, a wave in the direction of the buttons (key 289, whichever way the frame hangs) is held for 1 s instead of acting at once. If a front button goes down in that second the wave is dropped (logged as `gesture/held`, then `gesture/ignored`); otherwise it acts one second late. Waves in the other direction, and all waves once the sensor has been awake for 3 s, act immediately. See below.
 - **Waves:** cooldown 1000 ms, as Lenovo. The earlier extra guard (a wave that finds the buttons asleep only wakes them) and its 8 s awake window are gone; the mode switch does that job.
 - **Not copied:** the `disable_key` setting (see below) and the vertical-gesture status accounting.
+
+## Why the Star button can still flip the photo
+
+Reaching for Star looks like a wave to the sensor, in the original and in FrameRevive. The mode switch swallows the first approach after 60 s of quiet, but not the rest of that hand's movement. Seen on 2026-12-06 (event log): a hand woke the sensor at 11:32:06.9, a wave (key 289, to the left on an upside down frame) was read at 11:32:08.0 and started the next picture, and the Star press at 11:32:08.7 landed on the picture still on screen, so it was starred correctly and the slide changed an instant later. The wave came 0.74 s before the press.
+
+What the sensor can tell us: in gesture mode only the wave and its direction (a fixed key code per direction; the display rotation decides what each does). How near the hand is exists only as a near or far flag in proximity mode, and the chip is in one mode at a time, so a wave cannot be judged by distance. What we can use: the direction the reaching hand makes, and the press that follows it. So a wave in that direction, right after a hand arrives, is held for a second to see whether a button follows.
+
+Not covered: reaching for a button while the sensor has already been awake for more than 3 s (within 60 s of the last wave or press). Holding every wave in that direction would cover it, at the cost of a second's delay for that direction always.
+
+## Orientations
+
+Only the upside down portrait frame (display rotation 2) has been seen on hardware. Lenovo's key table is used for the other three and is unit tested only.
+
+- **Physical, so unaffected by rotation:** the front buttons and their keys (Plus is always next, Minus always previous), the button lights, the sensor modes, the 60 s idle and the proximity reading.
+- **Depends on rotation:** only what a wave key does (`FrameGestures.direction`). Keys 289 and 290 are the sensor's one axis and 291 and 292 the other. In portrait (rotations 0 and 2) 289 and 290 are the left and right waves and 291 and 292 are up and down, which do nothing. In landscape (1 and 3) it is the other way round.
+- **The held wave:** it is the key 289 wave, taken to be the direction a hand moves towards the buttons. If the buttons sit on one natural edge of the frame, a hand reaching for them from the middle moves the same way in the sensor's frame whichever way the frame hangs, which is why the key does not change with rotation (the action does: previous when upright, next when upside down). That is a reading of one sighting, not a measurement. In landscape, 289 does nothing at all, so a reach that gives 289 is harmless there; but a reach from along the frame's other axis would give 291 or 292, which are waves in landscape and are not held.
+- **Unverified:** whether the buttons are on the natural right edge, which way a hand moves to them from the places people stand, and the landscape key table. Every wave event now logs the display rotation, so a reach seen in another orientation shows which key it used.
+- **Turning the frame:** the activity restarts, which stops a held wave, restores gesture mode and relights the buttons. Nothing carries over that depends on the old rotation.
 
 ## Open questions
 
 - Whether a shorter idle than 60 s suits the Star case (the plan is to start at Lenovo's 60 s and tune).
+- Whether the hold should cover every wave in the reach direction, not only the first 3 s after a hand arrives; and whether a wave right after a button release (the hand withdrawing) needs the same care. Only one reach was seen so far.
 - Whether the lit period is the right signal to show, once tried for a few days.
 - `disable_key` is a boolean in the device settings the app syncs with Lenovo's phone app and cloud (the same JSON as `gesture`, `gesture_h`, `gesture_v`, `auto_brightness`, `sleep_mode`). It has no control in the app itself. In the code it only keeps the button lights from fading up when gesture mode returns, fades them down when it turns on, and is reported out as "On" or "Off". The key handlers do not read it, so the buttons still work. Not copied, because FrameRevive has no phone app to set it.
 - The system service's own checks (if any) were not read; FrameRevive's calls succeeded without a permission.

@@ -10,6 +10,13 @@ class FrameGestures {
         return action
     }
     companion object {
+        /**
+         * The wave a hand makes on its way to the front buttons. The sensor reports a direction as a fixed key code and the display
+         * rotation only decides what it does, so this is the same key however the frame hangs (seen on an upside down frame, 2026-12-06).
+         */
+        const val REACH_KEY = 289
+        /** How long such a wave is held back, to see whether it was a hand reaching for a button (the press came 0.74 s later when seen). */
+        const val REACH_HOLD_MS = 1000L
         /** Lenovo's original app waits a full second between accepted waves. */
         const val COOLDOWN_MS = 1000L
         /** 1 = next (left wave), -1 = previous (right wave), 0 = ignore. */
@@ -20,6 +27,31 @@ class FrameGestures {
             3 -> when (keyCode) { 291 -> -1; 292 -> 1; else -> 0 }
             else -> 0
         }
+    }
+}
+
+/**
+ * A wave held back for [holdMs]. It runs when the time is up, unless [cancel] is called first (a front button went down: the hand
+ * was reaching for it, not waving). A newer wave replaces one still waiting.
+ */
+class WaveHold(
+    private val post: (Runnable, Long) -> Unit,
+    private val cancelPost: (Runnable) -> Unit,
+    private val holdMs: Long = FrameGestures.REACH_HOLD_MS,
+) {
+    private var waiting: Runnable? = null
+    val pending: Boolean get() = waiting != null
+    fun hold(run: () -> Unit) {
+        waiting?.let(cancelPost)
+        val r = object : Runnable { override fun run() { waiting = null; run() } }
+        waiting = r
+        post(r, holdMs)
+    }
+    /** Drops the waiting wave; true when there was one. */
+    fun cancel(): Boolean {
+        val r = waiting ?: return false
+        cancelPost(r); waiting = null
+        return true
     }
 }
 

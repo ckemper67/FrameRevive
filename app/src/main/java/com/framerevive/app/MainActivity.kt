@@ -249,7 +249,8 @@ class MainActivity : Activity() {
     private val sensorMode by lazy {
         FrameSensorMode(TSensorChip(this), { r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) },
             log = { to, why -> events.emit("sensor", "mode", mapOf("to" to to, "why" to why)) },
-            onMode = { proximity -> if (proximity) buttonFade.down() else buttonFade.up() })
+            onMode = { proximity -> if (proximity) buttonFade.down() else buttonFade.up() },
+            now = { android.os.SystemClock.elapsedRealtime() })
     }
     private val proximityHand by lazy { ProximityHand(this) { sensorMode.handNear() } }
     private var manageUrl = ""
@@ -359,9 +360,9 @@ class MainActivity : Activity() {
         }
         button("Previous") { showPrevious() }
         button("Next") { handler.removeCallbacks(advance); showNext() }
-        pauseButton = button(if (playbackPaused) "Resume" else "Pause") { setPlaybackPaused(!playbackPaused) }
+        pauseButton = button(if (playbackPaused) "Resume" else "Pause") { setPlaybackPaused(!playbackPaused, "controls") }
         button("Favorite") {
-            val answer = favoriteSlide()
+            val answer = favoriteSlide("controls")
             // A single photo shows its own star animation; only a refusal needs words.
             if ((lastSlide?.photos?.size ?: 1) > 1) android.widget.Toast.makeText(this, answer, android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -610,7 +611,9 @@ class MainActivity : Activity() {
         handler.removeCallbacks(advance)
         if (!playbackPaused && active && !sleeping && !closed) handler.postDelayed(advance, delay)
     }
-    private fun setPlaybackPaused(paused: Boolean) {
+    /** [source] says what asked for it (the Pause button on the controls, the front Star button, the web page), for the log. */
+    private fun setPlaybackPaused(paused: Boolean, source: String) {
+        events.emit("playback", if (paused) "paused" else "resumed", mapOf("source" to source))
         playbackPaused = paused
         if (paused && displayed) { image.finishTransition(); generation++; setPhotoLoading(false) }
         prefs.edit().putBoolean("playbackPaused", paused).apply()
@@ -629,10 +632,11 @@ class MainActivity : Activity() {
      * transition applies to the photo the owner was looking at. A collage or pair has several pictures and is not
      * starred picture by picture: it is saved whole, as a collage, and comes back as one (a pair is a two picture collage).
      */
-    private fun favoriteSlide(): String {
+    private fun favoriteSlide(source: String): String {
         val slide = lastSlide ?: return "No photo is on screen yet."
-        if (slide.photos.size == 1) return toggleFavorite(slide.photos[0])
-        return toggleSavedCollage(slide)
+        val answer = if (slide.photos.size == 1) toggleFavorite(slide.photos[0]) else toggleSavedCollage(slide)
+        events.emit("favorite", "press", mapOf("source" to source, "mode" to slide.mode.name, "answer" to answer, "paused" to playbackPaused))
+        return answer
     }
 
     /**
@@ -746,8 +750,8 @@ class MainActivity : Activity() {
         when (action) {
             FrameButtons.Action.NEXT -> showNext()
             FrameButtons.Action.PREVIOUS -> showPrevious()
-            FrameButtons.Action.TOGGLE_PAUSE -> setPlaybackPaused(!playbackPaused)
-            FrameButtons.Action.TOGGLE_FAVORITE -> favoriteSlide()
+            FrameButtons.Action.TOGGLE_PAUSE -> setPlaybackPaused(!playbackPaused, "star button")
+            FrameButtons.Action.TOGGLE_FAVORITE -> favoriteSlide("star button")
             FrameButtons.Action.CONTROLS -> showControls()
             FrameButtons.Action.NONE -> Unit
         }
@@ -1415,12 +1419,15 @@ class MainActivity : Activity() {
         FramePower.schedule(this)
         checkSchedule(force = true); if (!playbackPaused || !displayed) showNext(); planPreloads(); checkAlbumCount()
     }
-    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); proximityHand.stop(); sensorMode.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
+    override fun onPause() { events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); waveHold.cancel(); proximityHand.stop(); sensorMode.stop(keepProximity = sleeping); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { if (controls.visibility == View.VISIBLE) showControls() }
         return super.dispatchTouchEvent(event)
     }
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        // A front button going down means a held wave was a hand reaching for it.
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.device?.name == "as9061d_key" && FrameButtons.supports(event.keyCode) && waveHold.cancel())
+            events.emit("gesture", "ignored", mapOf("reason" to "a button was pressed", "keyCode" to event.keyCode, "rotation" to windowManager.defaultDisplay.rotation))
         // As in Lenovo's app, only a wave or a button release keeps the sensor in gesture mode; touches and presses do not.
         if (event.action == android.view.KeyEvent.ACTION_UP &&
             ((event.device?.name == "gesture" && event.keyCode in 289..292) ||
@@ -1445,16 +1452,26 @@ class MainActivity : Activity() {
             if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
                 val action = gestures.accept(event.keyCode, windowManager.defaultDisplay.rotation, android.os.SystemClock.elapsedRealtime())
                 if (action != 0) {
-                    events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to event.keyCode))
-                    // The picture slides the way the hand moved, so the wave is seen to have been read correctly.
-                    // Next is a wave to the left, which moves the picture left; previous is a wave to the right.
-                    waveSlide = -action.coerceIn(-1, 1); waveSlideAt = android.os.SystemClock.uptimeMillis()
-                    if (action > 0) showNext() else showPrevious()
+                    val key = event.keyCode
+                    if (key == FrameGestures.REACH_KEY && sensorMode.settling()) {
+                        // The hand has only just arrived and this is the wave a hand makes on its way to a button: wait to see
+                        // whether a button is pressed before changing the picture under it.
+                        events.emit("gesture", "held", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to key, "rotation" to windowManager.defaultDisplay.rotation, "ms" to FrameGestures.REACH_HOLD_MS))
+                        waveHold.hold { if (active && !closed && !sleeping && controls.visibility != View.VISIBLE) performWave(action, key) }
+                    } else performWave(action, key)
                 }
             }
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+    private val waveHold by lazy { WaveHold({ r, d -> handler.postDelayed(r, d) }, { r -> handler.removeCallbacks(r) }) }
+    /** Changes the picture for a wave, sliding it the way the hand moved so the wave is seen to have been read correctly. */
+    private fun performWave(action: Int, keyCode: Int) {
+        events.emit("gesture", "wave", mapOf("action" to if (action > 0) "next" else "previous", "keyCode" to keyCode, "rotation" to windowManager.defaultDisplay.rotation))
+        // Next is a wave to the left, which moves the picture left; previous is a wave to the right.
+        waveSlide = -action.coerceIn(-1, 1); waveSlideAt = android.os.SystemClock.uptimeMillis()
+        if (action > 0) showNext() else showPrevious()
     }
     private fun updateHoliday() {
         holidayBorder.showTheme(HolidayTheme.resolve(prefs.getString("holidayTheme", "off").orEmpty(), LocalDate.now()))
@@ -1735,7 +1752,7 @@ class MainActivity : Activity() {
                     attempt(12)
                     "Choosing a collage of up to $count photos. Its photos may need up to half a minute to download."
                 }
-                "favorite" -> favoriteSlide()
+                "favorite" -> favoriteSlide("web")
                 "flag" -> lastSlide?.let { slide ->
                     events.emit("flag", "photo", mapOf("mode" to slide.mode.name, "shownMsAgo" to (System.currentTimeMillis() - shownAt), "photos" to slide.photos.map(::photoTrail), "median" to qualityMedian(), "sharpness" to prefs.getString("skipBlurry", null)))
                     "Flagged. The photo and its scores are in the log."
@@ -1750,8 +1767,8 @@ class MainActivity : Activity() {
                     else { syncFavoriteAlbum(link); "Reading the favorites album. Its photos join the favorites when it finishes." }
                 }
                 "checkFavoritesAlbum" -> if (favoriteAlbumLink.isBlank()) "No favorites album is connected." else { syncFavoriteAlbum(); "Checking the favorites album again." }
-                "pause" -> { handler.post { setPlaybackPaused(true) }; "Slideshow paused." }
-                "resume" -> { handler.post { setPlaybackPaused(false) }; "Slideshow resumed." }
+                "pause" -> { handler.post { setPlaybackPaused(true, "web") }; "Slideshow paused." }
+                "resume" -> { handler.post { setPlaybackPaused(false, "web") }; "Slideshow resumed." }
                 "next" -> { handler.post { showNext() }; "Advancing to the next photo." }
                 "previous" -> { handler.post { showPrevious() }; "Returning to the previous displayed photo, if available." }
                 "refresh" -> { handler.post { sync(); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }

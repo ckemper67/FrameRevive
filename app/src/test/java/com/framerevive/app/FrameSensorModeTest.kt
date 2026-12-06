@@ -29,7 +29,8 @@ class FrameSensorModeTest {
     }
 
     private fun mode(chip: FakeChip, clock: FakeClock, log: MutableList<String> = ArrayList(), told: MutableList<Boolean> = ArrayList()) =
-        FrameSensorMode(chip, clock::post, clock::cancel, idleMs = 60_000, log = { to, why -> log += "$to $why" }, onMode = { told += it })
+        FrameSensorMode(chip, clock::post, clock::cancel, idleMs = 60_000, log = { to, why -> log += "$to $why" }, onMode = { told += it },
+            now = { clock.now }, settleMs = 3_000)
 
     @Test fun startsInGestureModeAndDropsToProximityAfterTheIdleTime() {
         val chip = FakeChip(); val clock = FakeClock(); val m = mode(chip, clock)
@@ -145,6 +146,30 @@ class FrameSensorModeTest {
         val chip = FakeChip(); val clock = FakeClock(); val told = ArrayList<Boolean>(); val m = mode(chip, clock, told = told)
         m.start(); clock.advance(60_000); m.handNear(); m.sleep(); m.stop()
         assertEquals(listOf(false, true, false, true), told)
+    }
+
+    @Test fun wavesSettleForThreeSecondsAfterAHandWakesTheSensorAndNotAfterOtherSwitches() {
+        val chip = FakeChip(); val clock = FakeClock(); val m = mode(chip, clock)
+        m.start()
+        assertFalse("starting is not a hand", m.settling())
+        clock.advance(60_000)
+        assertFalse("the idle drop is not a hand", m.settling())
+        m.handNear()
+        assertTrue(m.settling())
+        clock.advance(2_999); assertTrue(m.settling())
+        clock.advance(1); assertFalse("a wave after the settle time counts", m.settling())
+    }
+
+    @Test fun aHandIgnoredBecauseTheFrameSleepsStartsNoSettleTime() {
+        val chip = FakeChip(); val clock = FakeClock(); val m = mode(chip, clock)
+        m.start(); m.sleep(); m.handNear()
+        assertFalse(m.settling())
+    }
+
+    @Test fun nothingSettlesWhileStopped() {
+        val chip = FakeChip(); val clock = FakeClock(); val m = mode(chip, clock)
+        m.start(); clock.advance(60_000); m.handNear(); m.stop()
+        assertFalse(m.settling())
     }
 
     @Test fun onThisChipOneMeansAHandAndZeroMeansNothing() {
