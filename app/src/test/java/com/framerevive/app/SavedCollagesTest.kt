@@ -67,4 +67,16 @@ class SavedCollagesTest {
         SavedCollages(dir).apply { save(listOf("a", "b"), byteArrayOf(1), 10L); markShown(listOf("b", "a"), 99L) }
         assertEquals(99L, SavedCollages(dir).apply { load() }.list().single().lastShownMs)
     }
+
+    @Test fun aRecordWithoutAPictureGetsTheOneOnScreenWhenItIsFirstShownAndKeepsItAfter() {
+        val dir = File(temp.root, "c"); dir.mkdirs()
+        File(dir, "index.tsv").writeText("hand1\t5\t0\ta,b")
+        val store = SavedCollages(dir).apply { load() }
+        assertNull(store.picture("hand1"))
+        store.markShown(listOf("b", "a"), 99L, byteArrayOf(7, 8))
+        assertArrayEquals(byteArrayOf(7, 8), store.picture("hand1"))
+        store.markShown(listOf("a", "b"), 100L, byteArrayOf(9))
+        assertArrayEquals("a picture already there is not replaced", byteArrayOf(7, 8), store.picture("hand1"))
+        assertEquals(100L, store.list().single().lastShownMs)
+    }
 }

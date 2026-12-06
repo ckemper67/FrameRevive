@@ -30,6 +30,9 @@ class FramePhotoView(context: Context) : AppCompatImageView(context) {
     private val backdropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val solidPaint = Paint()
 
+    /** A copy of the picture on screen, for saving it; the caller recycles it. Call on the main thread, which is where the picture is swapped. */
+    fun snapshot(): Bitmap? = photo?.takeIf { !it.isRecycled }?.copy(Bitmap.Config.ARGB_8888, false)
+
     /** Only the current and immediately previous image are retained, even during rapid presses. */
     fun setPhoto(photo: Bitmap, background: Bitmap, slide: Int = 0) {
         finishTransition()
