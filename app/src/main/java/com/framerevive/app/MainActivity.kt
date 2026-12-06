@@ -626,23 +626,39 @@ class MainActivity : Activity() {
 
     /**
      * Stars the photo on screen, or removes its star. The slide is read when the press arrives, so a press during a
-     * transition applies to the photo the owner was looking at. A collage or pair cannot be starred: which of its
-     * pictures is meant is not clear, and a pair is often just two pictures that fit the screen together. With
-     * [pauseInstead] (the Star button) the press pauses or resumes the slideshow, so the owner can look at the slide;
-     * otherwise nothing changes and the answer says why.
+     * transition applies to the photo the owner was looking at. A collage or pair has several pictures and is not
+     * starred picture by picture: it is saved whole, as a collage, and comes back as one (a pair is a two picture collage).
      */
-    private fun favoriteSlide(pauseInstead: Boolean = false): String {
+    private fun favoriteSlide(): String {
         val slide = lastSlide ?: return "No photo is on screen yet."
         if (slide.photos.size == 1) return toggleFavorite(slide.photos[0])
-        if (slide.collage) return toggleSavedCollage(slide)
-        if (pauseInstead) { handler.post { setPlaybackPaused(!playbackPaused) }; return "Starring does not work for a pair." }
-        return "Starring does not work for a pair."
+        return toggleSavedCollage(slide)
     }
 
-    /** Saves the collage on screen as a favorite, with its picture, or removes it when it is already saved. */
+    /**
+     * Saves the collage or pair on screen as a favorite, with its picture, or removes it when it is already saved. A collage's
+     * picture is made when it is shown; a pair's is made now, from a copy of what is on screen, so showing a pair stays as quick
+     * as it was.
+     */
     private fun toggleSavedCollage(slide: FrameSlide): String {
         val ids = slide.photos.map { it.id }
-        savedCollages.find(ids)?.let { savedCollages.delete(it.id); handler.post { showFavoriteChange(false) }; return "Collage removed from favorites." }
+        val kind = if (slide.pair) "Pair" else "Collage"
+        savedCollages.find(ids)?.let { savedCollages.delete(it.id); handler.post { showFavoriteChange(false) }; return "$kind removed from favorites." }
+        if (slide.pair) {
+            handler.post {
+                val copy = if (lastSlide === slide) image.snapshot() else null
+                if (copy == null) { events.emit("favorite", "pair_not_saved", mapOf("reason" to "slide_changed")); return@post }
+                // A thread of its own: the network thread can be busy with an album read for minutes.
+                Thread {
+                    val jpeg = runCatching { fullJpeg(copy) }.getOrNull()
+                    copy.recycle()
+                    if (jpeg == null) { events.emit("favorite", "pair_not_saved", mapOf("reason" to "encode_failed")); return@Thread }
+                    savedCollages.save(ids, jpeg, System.currentTimeMillis())
+                    handler.post { showFavoriteChange(true) }
+                }.apply { isDaemon = true; name = "save-pair"; start() }
+            }
+            return "Pair saved as a favorite collage."
+        }
         val jpeg = collageJpeg ?: return "This collage cannot be saved yet."
         savedCollages.save(ids, jpeg, System.currentTimeMillis())
         handler.post { showFavoriteChange(true) }
@@ -731,7 +747,7 @@ class MainActivity : Activity() {
             FrameButtons.Action.NEXT -> showNext()
             FrameButtons.Action.PREVIOUS -> showPrevious()
             FrameButtons.Action.TOGGLE_PAUSE -> setPlaybackPaused(!playbackPaused)
-            FrameButtons.Action.TOGGLE_FAVORITE -> favoriteSlide(pauseInstead = true)
+            FrameButtons.Action.TOGGLE_FAVORITE -> favoriteSlide()
             FrameButtons.Action.CONTROLS -> showControls()
             FrameButtons.Action.NONE -> Unit
         }
@@ -1044,7 +1060,7 @@ class MainActivity : Activity() {
     }
     private fun markDisplayed(slide:FrameSlide,fromHistory:Boolean=false) {
         lastSlide=slide; history.record(slide,fromHistory)
-        if(slide.collage && !fromHistory) { val ids=slide.photos.map { it.id }; historyWriter.execute { runCatching { savedCollages.markShown(ids, System.currentTimeMillis()) } } }
+        if(slide.collage && !fromHistory) { val ids=slide.photos.map { it.id }; val shownJpeg=collageJpeg; historyWriter.execute { runCatching { savedCollages.markShown(ids, System.currentTimeMillis(), shownJpeg) } } }
         updateFavoriteBadge()
         if(!fromHistory) {
             collageCadence.displayed(slide.collage)
@@ -1498,7 +1514,7 @@ class MainActivity : Activity() {
                 lastCountError = currentCountError(), lastPhotoError = lastPhotoError()?.text("message"), lastPhotoErrorAt = lastPhotoError()?.t),
             now = FrameApi.Now(shownStamp = shownAt, collage = slide?.collage == true, pair = slide?.pair == true, starred = slide?.photos?.any { favorites.isFavorite(it.id) } == true,
                 caption = slide?.let { FrameCaption.groupedDates(it.photos).replace("\n", ", ") }.orEmpty(),
-                slideFavorite = slide?.let { if (it.collage) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
+                slideFavorite = slide?.let { if (it.photos.size > 1) savedCollages.find(it.photos.map { p -> p.id }) != null else it.photos.any { p -> favorites.isFavorite(p.id) } } == true,
                 playbackPaused = playbackPaused, photoLoading = photoLoading, photoTiles = FrameApi.tiles(photoTiles())),
             favorites = FrameApi.Favorites(count = count, fromGoogle = favorites.fromGoogle, percent = share.percent, perDay = perDay,
                 returnDays = returnDays, shownToday = favoriteLog.on(today), shownLast7 = favoriteLog.lastDays(today, 7), shownTotal = favoriteLog.total(),

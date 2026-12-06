@@ -54,6 +54,7 @@ reports the deep link works for starring); how often matching by byte copy or ca
   hundred saved collages use about 100 MB; there is no limit for now, as saving a collage is expected to be rare.
 - **Google.** A saved collage is a derivative image, not a photo of the album, so it is not uploaded. The owner can download
   the picture from the controls page and put it in Google Photos by hand if they want it there.
+- **A pair.** A pair is saved the same way, as a two picture collage, and replays as one when both photos are still in the album and tile the frame. Its picture is made when the owner presses Star, from a copy of what is on screen, so showing a pair costs nothing extra.
 - **Its photos.** Saving a collage does not star its photos one by one: "I liked that collage" is not "I liked those five photos".
 
 ## Staged plan
