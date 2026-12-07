@@ -22,7 +22,11 @@ class RealAlbumSimulation {
 
     /** One strategy over [cycles] rounds; returns a line per checkpoint. */
     private fun report(photos: List<FramePhoto>, today: LocalDate, settings: CycleSettings, label: String,
-                       checkpoints: List<Int>, bigDay: Int = 20, recentMonths: Long = 6, seed: Int = 7): List<String> {
+                       checkpoints: List<Int>, bigDay: Int = 20, recentMonths: Long = 6, seed: Int = 7,
+                       /** The albums' names when [photos] is a pool of several (see [AlbumPool]); each checkpoint then also gets a line per album. */
+                       albumNames: List<String> = emptyList(),
+                       /** One weight per album, in the order of [albumNames]; see [AlbumWeights]. */
+                       albumWeights: List<Double>? = null): List<String> {
         val perDay = photos.filter { it.dated }.groupingBy(::dayOf).eachCount()
         val recentFrom = today.minusMonths(recentMonths).toEpochDay()
         val byRecency = photos.sortedByDescending { it.takenMs }
@@ -33,9 +37,14 @@ class RealAlbumSimulation {
         var slots = 0; var bigSlots = 0; var recentSlots = 0; var clock = 0L; var heldTotal = 0
         val shown = ArrayList<FramePhoto>()
         val lines = ArrayList<String>()
+        // Photos the deck chose and the burst and near-duplicate thinning then left out, per album: they were not shown and are not recorded as shown.
+        val sourceOf = photos.associate { it.id to it.source }
+        val chosen = IntArray(albumNames.size.coerceAtLeast(1)); val thinned = IntArray(albumNames.size.coerceAtLeast(1))
         for (cycle in 1..checkpoints.max()) {
-            val built = PlaybackEngine.buildCycle(photos, today, settings, history, byRecency, seasonal, emptyMap(), { null }, emptySet(), random)
+            val built = PlaybackEngine.buildCycle(photos, today, settings, history, byRecency, seasonal, emptyMap(), { null }, emptySet(), random, albums = albumWeights?.let { AlbumWeights(it, clock) })
             val round = built.playlist
+            for (p in round) chosen[p.source]++
+            for (id in built.excluded) sourceOf[id]?.let { chosen[it]++; thinned[it]++ }
             heldTotal += built.burstHeld
             assertEquals("a round never repeats a photo", round.size, round.map { it.id }.distinct().size)
             for (p in round) {
@@ -45,12 +54,23 @@ class RealAlbumSimulation {
                 PhotoDeck.recorded(history, listOf(p.id), clock); clock += 30_000; slots++
             }
             if (cycle in checkpoints) lines += ("real album $label after $cycle rounds (%d slots, about %.1f days of display): photos shown %.0f%%, days reached %.0f%%, slots on days with %d+ photos %.0f%%, " +
-                "slots from the last %d months %.0f%%, shown photos with a twin (another shown the same display day within 2 minutes of capture) %.1f%%, burst frames held back per round %.1f").format(
+                "slots from the last %d months %.0f%%, shown photos with a twin (another shown the same display day within 2 minutes of capture) %.1f%%, burst frames held back per round %.1f, plan after thinning %.0f slots a round, thinning left out %.0f%% of what the deck chose").format(
                 slots, slots / slotsPerDay, 100.0 * shownPhotos.size / photos.size,
                 100.0 * shownDays.size / perDay.size.coerceAtLeast(1), bigDay, 100.0 * bigSlots / slots, recentMonths, 100.0 * recentSlots / slots,
-                100.0 * twinShare(shown), heldTotal.toDouble() / cycle)
+                100.0 * twinShare(shown), heldTotal.toDouble() / cycle, slots.toDouble() / cycle, 100.0 * thinned.sum() / chosen.sum().coerceAtLeast(1))
+            if (cycle in checkpoints && albumNames.size > 1) lines += albumLines(photos, shown, albumNames, cycle, chosen, thinned)
         }
         return lines
+    }
+
+    /** One line per album: its share of the pool and of the slots shown so far, and how much of it was reached, in photos and in days. */
+    private fun albumLines(pool: List<FramePhoto>, shown: List<FramePhoto>, names: List<String>, cycle: Int, chosen: IntArray, thinned: IntArray): List<String> = names.indices.map { i ->
+        val own = pool.filter { it.source == i }; val played = shown.filter { it.source == i }
+        val days = own.filter { it.dated }.map(::dayOf).toSet()
+        "  after $cycle rounds, album %s: %d photos (%.1f%% of the pool) got %.1f%% of the slots; photos shown %.0f%%, days reached %.0f%%, slots per photo %.2f, thinning left out %.0f%% of the %d the deck chose".format(
+            names[i], own.size, 100.0 * own.size / pool.size.coerceAtLeast(1), 100.0 * played.size / shown.size.coerceAtLeast(1),
+            100.0 * played.map { it.id }.toSet().size / own.size.coerceAtLeast(1), 100.0 * played.filter { it.dated }.map(::dayOf).toSet().size / days.size.coerceAtLeast(1),
+            played.size.toDouble() / own.size.coerceAtLeast(1), 100.0 * thinned[i] / chosen[i].coerceAtLeast(1), chosen[i])
     }
 
     /** Share of shown photos that have another shown photo, in the same display day, captured within two minutes of it. */
@@ -255,13 +275,49 @@ class RealAlbumSimulation {
             println(favoritesReport(photos, n, how, percent))
     }
 
+    /**
+     * The albums named by FRAMEREVIVE_ALBUM_DATES (two or more, comma separated) played as one pool, merged as the frame will merge them.
+     * Reports the pool and, for each album, what share of the slots it gets against its share of the photos.
+     */
+    @Test fun multiAlbumReport() {
+        val albums = AlbumFixture.loadAlbums()
+        assumeTrue("name two or more album files in FRAMEREVIVE_ALBUM_DATES (see docs/albums-plan.md)", albums.size >= 2)
+        val merged = AlbumPool.merge(albums)
+        for ((i, album) in albums.withIndex()) println("album %s: %d photos, %d in the pool, %d left out as copies of an earlier album's".format(album.title, album.photos.size, merged.kept[i], merged.hidden[i]))
+        println(albumLine(merged.photos))
+        val names = albums.map { "%s x%.1f".format(it.title, it.weight) }
+        // FRAMEREVIVE_TODAY (2027-08-23, say) plays the same pool on another date, which decides what counts as a memory and as recent.
+        val today = System.getenv("FRAMEREVIVE_TODAY")?.let(LocalDate::parse) ?: LocalDate.now()
+        val checkpoints = checkpoints()
+        println("playing as of $today")
+        for (line in report(merged.photos, today, AlbumFixture.cycleSettings(), "pool of ${names.size} albums", checkpoints, albumNames = names, albumWeights = albums.map { it.weight })) println(line)
+    }
+
+    @Test fun theMultiAlbumReportSplitsTheSlotsBetweenTheAlbums() {
+        // Made-up albums: 1,200 photos over 300 days, and a small one of 200 on 20 days, a few of them copies (same content key) of the first's.
+        val today = LocalDate.of(2026, 11, 22); val random = Random(3)
+        val big = (0 until 1200).map { FramePhoto("s$it", "u", (today.toEpochDay() - random.nextLong(0, 300)) * dayMs + 12 * 3_600_000L, key = "k$it") }
+        val small = (0 until 200).map { FramePhoto("a1-$it", "u", (today.toEpochDay() - 40 - it / 10) * dayMs + (it % 10) * 600_000L, key = if (it < 5) "k$it" else "c$it") }
+        val merged = AlbumPool.merge(listOf(Album("big", big), Album("small", small)))
+        assertEquals(listOf(5), merged.hidden.drop(1))
+        val lines = report(merged.photos, today, CycleSettings(roundSize = 100, recentPercent = 100), "pool", listOf(3), albumNames = listOf("big", "small"))
+        val perAlbum = lines.filter { it.contains("rounds, album ") }
+        assertEquals(2, perAlbum.size)
+        val slotShares = perAlbum.map { Regex("got ([0-9.]+)% of the slots").find(it)!!.groupValues[1].toDouble() }
+        assertEquals("every slot belongs to one album", 100.0, slotShares.sum(), 0.2)
+        assertTrue(perAlbum[1], perAlbum[1].contains("195 photos"))
+    }
+
+    /** Rounds at which a report prints: FRAMEREVIVE_CHECKPOINTS (60,150,300, say), or 1, 5, 10 and 20. 20 rounds is about 25 days at 240 s a photo; a full pass of the album takes about 80 days. */
+    private fun checkpoints() = System.getenv("FRAMEREVIVE_CHECKPOINTS")?.split(',')?.mapNotNull { it.trim().toIntOrNull() }?.takeIf { it.isNotEmpty() } ?: listOf(1, 5, 10, 20)
+
     @Test fun realAlbumReport() {
         val photos = AlbumFixture.load()
         assumeTrue("no album dates file; run tools/album_metadata.py (see docs/tuning-the-strategy.md)", photos != null)
         val today = LocalDate.now()
         println(albumLine(photos!!))
         for (recency in Recency.entries) {
-            for (line in report(photos, today, AlbumFixture.cycleSettings(recency), "favor-newer=${recency.id}", listOf(1, 5, 10, 20))) println(line)
+            for (line in report(photos, today, AlbumFixture.cycleSettings(recency), "favor-newer=${recency.id}", checkpoints())) println(line)
         }
     }
 }

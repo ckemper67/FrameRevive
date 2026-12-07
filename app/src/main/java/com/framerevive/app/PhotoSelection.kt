@@ -11,9 +11,11 @@ import kotlin.random.Random
  * One album entry. [width] and [height] are the original's pixels (0 when the album did not say), so orientation is known
  * without a download. [key] is Google's content key: two entries with the same key are the same original file, even in
  * two different albums. [video] marks an entry that is a video. [addedMs] is when Google says the entry was added (0 if unknown).
+ * [source] is the position of the album the photo came from in the album list; [AlbumPool.merge] sets it and it is never saved.
  */
 data class FramePhoto(val id: String, val url: String, val takenMs: Long, val offsetMs: Long = 0, val discoveredMs: Long = 0,
-                      val width: Int = 0, val height: Int = 0, val key: String = "", val video: Boolean = false, val addedMs: Long = 0) {
+                      val width: Int = 0, val height: Int = 0, val key: String = "", val video: Boolean = false, val addedMs: Long = 0,
+                      val source: Int = 0) {
     val sized: Boolean get() = width > 0 && height > 0
     val landscape: Boolean get() = sized && width > height
     fun date(): LocalDate = Instant.ofEpochMilli(takenMs + offsetMs).atZone(ZoneOffset.UTC).toLocalDate()
@@ -69,7 +71,7 @@ object PhotoSelection {
      */
     fun playlist(photos: List<FramePhoto>, today: LocalDate, random: Random = Random.Default, roundSize: Int = 300, memoryDays: Int = 14, recentPercent: Int = 50,
                  seen: Map<String, PlayRecord> = emptyMap(), byRecency: List<FramePhoto> = photos.sortedByDescending { it.takenMs },
-                 seasonalCandidates: List<FramePhoto>? = null, recency: Recency = Recency.DEFAULT): List<FramePhoto> {
+                 seasonalCandidates: List<FramePhoto>? = null, recency: Recency = Recency.DEFAULT, albums: AlbumWeights? = null): List<FramePhoto> {
         require(roundSize in 1..2000 && memoryDays in 0..60 && recentPercent in 0..100)
         if (photos.isEmpty()) return emptyList()
         val seasonal = seasonalCandidates ?: seasonal(photos, today, memoryDays)
@@ -80,12 +82,12 @@ object PhotoSelection {
         // ago, so a large album is covered instead of circling its newest few hundred.
         val pool = if (memoryIds.isEmpty()) byRecency else byRecency.filter { it.id !in memoryIds }
         val weigher = recency.weigher(today.toEpochDay() * 86_400_000L)
-        if (seasonal.isEmpty() || recentPercent == 100) return PhotoDeck.deck(pool, seen, roundSize, random, weight = weigher)
+        if (seasonal.isEmpty() || recentPercent == 100) return PhotoDeck.deck(pool, seen, roundSize, random, weight = weigher, albums = albums)
         val memoryOrder = seasonal.sortedByDescending { it.takenMs }
-        if (recentPercent == 0) return PhotoDeck.deck(memoryOrder, seen, memoryOrder.size, random)
+        if (recentPercent == 0) return PhotoDeck.deck(memoryOrder, seen, memoryOrder.size, random, albums = albums)
         val wanted = memorySlots(roundSize, recentPercent)
-        val memories = PhotoDeck.deck(memoryOrder, seen, wanted, random)
-        val latest = PhotoDeck.deck(pool, seen, (roundSize + wanted - memories.size).coerceAtMost(MAX_CYCLE - memories.size), random, weight = weigher)
+        val memories = PhotoDeck.deck(memoryOrder, seen, wanted, random, albums = albums)
+        val latest = PhotoDeck.deck(pool, seen, (roundSize + wanted - memories.size).coerceAtMost(MAX_CYCLE - memories.size), random, weight = weigher, albums = albums)
         return interleave(latest, memories)
     }
 

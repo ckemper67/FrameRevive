@@ -88,7 +88,9 @@ object PlaybackEngine {
                    /** Called for every photo in the album on the UI thread: resolve settings first, never read preferences or files in here. */
                    keep: (FramePhoto) -> Boolean = { true },
                    /** Photo ids the owner starred. They are drawn as their own share of the plan and are exempt from [keep]. */
-                   favorites: Set<String> = emptySet()): CycleBuild {
+                   favorites: Set<String> = emptySet(),
+                   /** How much more often each album's photos are drawn (see [AlbumWeights]); null, or all equal, changes nothing. Favorites are not weighted. */
+                   albums: AlbumWeights? = null): CycleBuild {
         val started = System.nanoTime()
         val share = settings.favoritePercent.coerceIn(0, MAX_FAVORITE_PERCENT)
         val favoritePool = if (share == 0 || favorites.isEmpty()) emptyList() else photos.filter { it.id in favorites }.distinctBy { it.id }
@@ -102,7 +104,7 @@ object PlaybackEngine {
         val memoryPool = seasonal?.filter(keep).let { if (taken.isEmpty() || it == null) it else it.filter { p -> p.id !in taken } }
         // Photos known to be too soft are not candidates, so they cannot fill slots that would then be skipped.
         val plain = PhotoSelection.playlist(photos, today, random, rest.roundSize, rest.memoryDays,
-            rest.recentPercent, seen, recentPool, memoryPool, rest.recency)
+            rest.recentPercent, seen, recentPool, memoryPool, rest.recency, albums)
         val normal = if (favoritePool.isEmpty()) plain else PhotoSelection.interleave(plain, favoriteCards)
         val deckNanos = System.nanoTime() - started
         val bursts = Bursts.thin(normal, seen, hashes = hashes, sharpness = quality, pinned = taken)

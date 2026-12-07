@@ -63,15 +63,26 @@ object PhotoDeck {
      *
      * With a [weight] (0 to 1), the photos not yet shown are drawn by that weight from the whole pool instead
      * of from the newest [window]; see [Recency]. Shown photos still return least recently shown first.
+     *
+     * [albums], when its weights differ, makes the photos of a heavier album come up more often: it multiplies [weight] for the
+     * photos not yet shown, and orders the shown ones by age times weight instead of by age (see [AlbumWeights]).
      */
     fun deck(byRecency: List<FramePhoto>, seen: Map<String, PlayRecord>, count: Int, random: Random = Random.Default,
-             window: Int = count * WINDOW_MULTIPLIER, weight: ((FramePhoto) -> Double)? = null): List<FramePhoto> {
+             window: Int = count * WINDOW_MULTIPLIER, weight: ((FramePhoto) -> Double)? = null, albums: AlbumWeights? = null): List<FramePhoto> {
         if (byRecency.isEmpty() || count <= 0) return emptyList()
+        val heavy = albums?.takeIf { it.active }
+        val weight: ((FramePhoto) -> Double)? = when {
+            heavy == null -> weight
+            weight == null -> heavy::chance
+            else -> { p -> weight(p) * heavy.chance(p) }
+        }
         // Nothing shown yet: the album's own order is the deck, with no need to partition 15,000 photos.
         if (seen.isEmpty()) return if (weight != null) draw(byRecency, count, weight, random)
             else byRecency.take(minOf(maxOf(window, count), byRecency.size)).shuffled(random).take(count)
         val unseen = byRecency.filter { it.id !in seen }
-        val shown = byRecency.filter { it.id in seen }.sortedBy { seen[it.id]?.lastShownMs ?: 0L }
+        val shown = byRecency.filter { it.id in seen }.let { list ->
+            if (heavy == null) list.sortedBy { seen[it.id]?.lastShownMs ?: 0L } else list.sortedBy { heavy.due(it, seen[it.id]?.lastShownMs ?: 0L) }
+        }
         // Unseen photos are taken first: shuffling a window that still contains shown photos would let them
         // push out photos that have never appeared, which is the case this deck exists to fix.
         if (unseen.size >= count) return if (weight != null) draw(unseen, count, weight, random)

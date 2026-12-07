@@ -23,8 +23,9 @@ favorite hides its twin) runs after the albums are pooled, so a favorite also hi
   (Google's identity for an original file), falling back to the capture time only when exactly one photo has that
   time, the same rule `FavoriteAlbum` uses. The earlier album in the list wins, so the result does not depend on
   which album was read last and a photo keeps its id and play history.
-- A photo carries a `source` (which album it came from), set when the album is loaded and never written to JSON. It is
-  what click-through share links and, later, the weight read.
+- A photo carries a `source` (the position of its album in the list), set by the merge and never written to JSON. The
+  first album's photos are not copied for it. It is what the weight and the per-album report read; click-through links
+  do not need it, because `PhotoLinks.url` opens a photo by its library id alone, with no album key.
 - Playback sees one `photos` list, so the deck, memories, collages, pairs, bursts and the blur gate work unchanged.
   History pruning and cache cleanup already work from the combined list.
 
@@ -96,11 +97,13 @@ cheap `sharedCount` check through one `CheckRound`, and they can fire at the sam
 The simulation is the measuring tool, so the drawing algorithm is tuned offline before anything is wired into the app.
 
 - Catalogs come off the frame with adb, with no read from Google:
-  `adb -s 127.0.0.1:5556 exec-out run-as com.framerevive.app cat files/album.json > local/frame-album/album.json`.
-  The files hold the share key, so they stay in the ignored `local/` folder and are never printed.
-- `AlbumFixture.loadAlbums()` returns a list of `(name, photos, weight)`. `FRAMEREVIVE_ALBUM_DATES` takes a
-  comma-separated list of `file[:weight]` and reads either the metadata CSVs or the catalog JSON (`PhotoJson.read`).
-  With one file it behaves exactly as now, and the single-album numbers must reproduce.
+  `adb -s 127.0.0.1:5556 exec-out run-as com.framerevive.app cat files/album.json > local/frame-album/album.json`,
+  then `python3 tools/catalog_to_metadata.py local/frame-album/album.json` writes `album.csv` beside it in the metadata
+  format. (Unit tests have no `org.json`, so the simulation reads the CSV, which also holds no link or key.) The
+  catalogs hold the share key, so they stay in the ignored `local/` folder and are never printed.
+- `AlbumFixture.loadAlbums()` returns a list of albums with their weights. `FRAMEREVIVE_ALBUM_DATES` takes a
+  comma-separated list of `file[:weight]`; with one file or none the single-album tests behave exactly as before.
+  Run: `FRAMEREVIVE_SECONDS=240 FRAMEREVIVE_AWAKE_HOURS=16 FRAMEREVIVE_ALBUM_DATES=local/frame-album/album.csv,local/frame-album/favorites-album.csv ./gradlew :app:testDebugUnitTest --tests '*RealAlbumSimulation.multiAlbumReport' --rerun -i`.
 - The simulation runs the production merge and `PlaybackEngine.buildCycle`, so cross-album duplicates are handled as
   on the frame.
 - The report adds, per album: share of the pool, share of slots, photos shown, days reached, and how often a photo
@@ -108,15 +111,53 @@ The simulation is the measuring tool, so the drawing algorithm is tuned offline 
   other albums' coverage.
 - An album with few photos is drawn in proportion to its size: a 400-photo album beside a 15,500-photo one would be
   about 2.6% of slides. Whether and how the weight changes that is decided from these reports, not in advance.
-  Where a weight would act (probably the deck in `PhotoDeck`) is confirmed in Step 0.
+  Where a weight acts is in "What Step 0 found" below.
+
+## What Step 0 found (2026-12-07)
+
+- Click-through links need no album key (see "The pool"), so a per-album share key is not needed for them.
+- `PhotoDeck.deck` already takes a `weight` (an acceptance probability from 0 to 1, used for the recency bias). It acts
+  only on photos that have never been shown. Once every photo has been shown, the deck is plain least-recently-shown,
+  with no weight, and that is where the frame spends nearly all its time. A multiplier therefore has two jobs: how
+  often a never-shown photo is drawn, and how soon a shown photo is due again (for example by scaling the time since
+  it was last shown by the album's weight). A probability cannot exceed 1, so a weight above 1 means scaling the others
+  down. Step 3 tries both against the real data.
+- The memories, favorites and pair-partner pools are built outside the deck (`PhotoSelection.playlist`,
+  `PlaybackEngine.favoriteDeck`, `PairPlan`), so the weight has to be checked in each of them, not only in the deck.
+
+## What Step 3 found (2026-12-07)
+
+Measured with the real catalog (15,389 photos in the pool) and a 132-photo trip album dated three years back, at 240 s a
+photo and 16 awake hours, steady state (rounds 100 to 300):
+
+| Trip weight | Trip slides a day | Per-photo rate against the main album | Main album slides a day |
+| --- | --- | --- | --- |
+| 1 | 1.2 | 0.61 | 237 |
+| 2 | 3.3 | 1.63 | 236 |
+| 4 | 8.8 | 4.5 | 230 |
+| 8 | 14.8 | 7.7 | 225 |
+
+- A trip that is only five dense events sits below the main album at weight 1, because a cycle takes at most 3 frames
+  of an event. About 3 would give 5 to 7 slides a day (not run).
+- In the first pass the weight lifts the share of a never-shown album (27% of the trip shown after 25 days at weight 1,
+  82% at weight 8). Inside its memory window an album gets 3% to 4% of the slots at any weight, so weights matter
+  least there.
+- The weight could not act after the first pass until `Bursts.thin` was fixed: it counted a shown frame as its own
+  neighbour, so a burst already shown could not play again when a cycle held more than 3 of its frames. With weight 8 the
+  deck picked the trip's frames 26,645 times in 300 rounds and thinning dropped 99% of them. The fix is in its own
+  commit and also helps a single album: after 300 rounds the average plan is 191 slots instead of 102, with 50% of the
+  deck's picks thinned instead of 74%, and fewer near-identical frames shown together (1.9% against 2.9%).
+- Plans still shrink slowly after the whole album has been shown (an event with many frames fills the front of the
+  deck and only 3 frames of it get in). That is a separate effect, not addressed here.
 
 ## Steps
 
-0. Read `PhotoDeck` and `PhotoLinks`: where a weight would apply, and how click-through picks an album's share key
-   (`PhotoLinks.url` takes only an id today).
-1. `AlbumSet` and the pure merge (dedupe, order, videos, `source`), with tests that fail without the merge.
-2. Multi-album `AlbumFixture` and per-album report; the single-album baseline must match today's numbers.
-3. Tune the drawing with real numbers (weight design and defaults), then record them here.
+0. Done: see above.
+1. Done: `AlbumPool.merge` (`AlbumPool.kt`) with ten tests in `AlbumPoolTest`.
+2. Done: `AlbumFixture.loadAlbums`, `RealAlbumSimulation.multiAlbumReport` and `tools/catalog_to_metadata.py`. The
+   single-album code path is unchanged (same ids, same report), but the before and after numbers were not diffed.
+3. Done (2026-12-07): `AlbumWeights`, taken by `PhotoDeck.deck`, `PhotoSelection.playlist` and `PlaybackEngine.buildCycle`
+   (equal weights change nothing). Results are in "What Step 3 found".
 4. Store, per-album sync, the single timer with its serial pass over the albums and favorites, `source` wired
    through, removal with the history keep.
 5. Controls page and API, with `FrameWebTest` and `FrameApiTest` cases.

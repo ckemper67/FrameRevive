@@ -8,24 +8,40 @@ import java.io.File
  * docs/tuning-the-strategy.md.
  */
 object AlbumFixture {
-    fun parse(lines: List<String>): List<FramePhoto> {
+    fun parse(lines: List<String>, albumIndex: Int = 0): List<FramePhoto> {
         require(lines.firstOrNull()?.trim()?.startsWith("takenMs,offsetMs") == true) { "Not an album metadata file (expected the header takenMs,offsetMs,id)." }
         return lines.drop(1).filter { it.isNotBlank() }.mapIndexed { i, line ->
             val f = line.trim().split(',')
             // Older files stop after the offset; newer ones carry id, width, height, content key, video flag and added time.
-            FramePhoto("r$i", "u", f[0].toLong(), f[1].toLong(), width = f.getOrNull(3)?.toIntOrNull() ?: 0, height = f.getOrNull(4)?.toIntOrNull() ?: 0,
+            FramePhoto(if (albumIndex == 0) "r$i" else "a$albumIndex-$i", "u", f[0].toLong(), f[1].toLong(), width = f.getOrNull(3)?.toIntOrNull() ?: 0, height = f.getOrNull(4)?.toIntOrNull() ?: 0,
                 key = f.getOrNull(5).orEmpty(), video = f.getOrNull(6) == "1")
         }
     }
 
-    /** The CSV named by FRAMEREVIVE_ALBUM_DATES, or local/album-metadata.csv, or the older local/album-dates.csv (Gradle runs tests from the app folder). */
-    fun source(): File? {
+    /**
+     * The files to play, each with its weight. FRAMEREVIVE_ALBUM_DATES names them, comma separated, each as `file` or
+     * `file:weight` (a path is tried as given and then from the project folder, since Gradle runs tests from the app folder);
+     * without it, the first of local/album-metadata.csv and the older local/album-dates.csv.
+     */
+    fun sources(): List<Pair<File, Double>> {
         val named = System.getenv("FRAMEREVIVE_ALBUM_DATES")
-        return (if (named != null) listOf(named) else listOf("../local/album-metadata.csv", "local/album-metadata.csv", "../local/album-dates.csv", "local/album-dates.csv"))
-            .map(::File).firstOrNull { it.isFile }
+            ?: return listOf("../local/album-metadata.csv", "local/album-metadata.csv", "../local/album-dates.csv", "local/album-dates.csv")
+                .map(::File).firstOrNull { it.isFile }?.let { listOf(it to 1.0) }.orEmpty()
+        return named.split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { entry ->
+            val cut = entry.lastIndexOf(':')
+            val weight = if (cut > 0) entry.substring(cut + 1).toDoubleOrNull() else null
+            val path = if (weight != null) entry.substring(0, cut) else entry
+            listOf(File(path), File("../$path")).firstOrNull { it.isFile }?.let { it to (weight ?: 1.0) }
+        }
     }
 
+    /** The first file of [sources]; what the single-album tests play. */
+    fun source(): File? = sources().firstOrNull()?.first
+
     fun load(): List<FramePhoto>? = source()?.let { parse(it.readLines()) }
+
+    /** Every file of [sources] as an album, in order, named for its file; the ids of later albums are made distinct, as two real albums give a photo different ids. */
+    fun loadAlbums(): List<Album> = sources().mapIndexed { i, (file, weight) -> Album(file.nameWithoutExtension, parse(file.readLines(), i), weight) }
 
     /**
      * The frame's pace, which turns screen time into days. Set FRAMEREVIVE_SECONDS (seconds per photo) and
