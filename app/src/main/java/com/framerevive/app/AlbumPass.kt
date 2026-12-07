@@ -23,6 +23,12 @@ object AlbumReads {
     /** The most albums the frame plays; every catalog is held in memory on a slow frame. */
     const val MAX_ALBUMS = 5
 
+    const val MIN_WEIGHT = 0.1
+    const val MAX_WEIGHT = 10.0
+
+    /** An album's weight as typed on the page: a number from [MIN_WEIGHT] to [MAX_WEIGHT], kept to two decimals; null when it is not one. */
+    fun weight(text: String?): Double? = text?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it in MIN_WEIGHT..MAX_WEIGHT }?.let { Math.round(it * 100) / 100.0 }
+
     /** A read is due again this long after the last one even when the size has not changed, which catches a photo swapped for another. */
     const val STALE_MS = 55L * 60L * 1000L
 

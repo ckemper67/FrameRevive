@@ -41,6 +41,13 @@ class AlbumPassTest {
         assertTrue("0 reads every album at once", AlbumReads.wanted(15_500, 100, 15_500, 100, 0))
     }
 
+    @Test fun aWeightIsANumberInRangeKeptToTwoDecimals() {
+        assertEquals(1.0, AlbumReads.weight("1")!!, 0.0); assertEquals(4.5, AlbumReads.weight(" 4.5 ")!!, 0.0)
+        assertEquals(0.1, AlbumReads.weight("0.1")!!, 0.0); assertEquals(10.0, AlbumReads.weight("10")!!, 0.0)
+        assertEquals(2.35, AlbumReads.weight("2.349999")!!, 0.0)
+        for (bad in listOf(null, "", "abc", "0", "0.09", "10.01", "-1", "NaN", "Infinity", "1,5")) assertEquals("$bad", null, AlbumReads.weight(bad))
+    }
+
     @Test fun aNewIdIsNeverOneAnAlbumHasAndNeverTheLegacyName() {
         val taken = HashSet<String>(); val random = Random(4)
         repeat(500) { val id = AlbumReads.newId(taken, random); assertTrue(id !in taken); assertTrue(id != AlbumStore.LEGACY); assertTrue(AlbumStore.idOf("album-$id.json") == id); taken += id }

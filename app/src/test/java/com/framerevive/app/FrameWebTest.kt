@@ -114,7 +114,7 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
         assertFalse(page.contains("Photos per round"))
         assertFalse(page.contains("name=\"roundSize\""))
         assertTrue("the memories window is still offered",page.contains("name=\"memoryDays\""))
-        assertTrue(page.contains("Photos not yet shown come first; memories use"))
+        assertTrue("the order is still explained on the Playlist tab", page.contains("Photos the frame has not shown yet always come first"))
     }
     @Test fun theStarButtonSettingDefaultsToPauseAndShowsTheOwnersChoice() {
         val none = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()))

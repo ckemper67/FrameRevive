@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,staleBuild,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumsHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,staleBuild,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumsHtml,weightStops,weightIndex,weightLabel,MAX_ALBUMS,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -139,17 +139,119 @@ class FrameViewTest {
         assertTrue("with no list the first album's title still shows", view(base.copy(albums = emptyList()), "v.albumLineHtml(s)").contains(base.album.title.take(5)))
     }
 
-    @Test fun theAlbumListShowsEveryAlbumWithARemoveThatAsksFirst() {
-        val rows = listOf(FrameApi.AlbumRow("legacy", "Family", 15_500, 15_389, 1_700_000_000_000L, 1.0), FrameApi.AlbumRow("k3a9xz", "Trip \"2026\"", 151, 132, null, 1.0))
-        val html = view(base.copy(albums = rows), "v.albumsHtml(s)")
-        assertTrue(html, html.contains("Family") && html.contains("Trip &quot;2026&quot;"))
-        assertTrue("two albums are named as a set", html.contains("ALBUMS") && html.contains("2 connected"))
-        assertTrue("an album that is partly copies says so", html.contains("132 in the mix"))
+    private fun rows(vararg weights: Double) = weights.mapIndexed { i, w ->
+        FrameApi.AlbumRow(if (i == 0) "legacy" else "k3a9x$i", if (i == 0) "Family" else "Trip \"$i\"", if (i == 0) 15_500 else 43, if (i == 0) 15_389 else 39, 1_700_000_000_000L, w) }
+
+    @Test fun theWeightIsChosenOnSlidersStopsWithPlainWords() {
+        assertEquals("[0.5,1,1.5,2,3,4,6,8,10]", view(base, "JSON.stringify(v.weightStops)"))
+        assertEquals("Normal", view(base, "v.weightLabel(1)")); assertEquals("Half as often", view(base, "v.weightLabel(0.5)"))
+        assertEquals("8 times as often", view(base, "v.weightLabel(8)")); assertEquals("7 times as often", view(base, "v.weightLabel(7)"))
+        assertEquals("a saved weight between stops sits at the nearest stop", "5", view(base, "String(v.weightIndex(4.5))"))
+        assertEquals("below the first stop is the first", "0", view(base, "String(v.weightIndex(0.1))"))
+        assertEquals("5", view(base, "String(v.MAX_ALBUMS)"))
+    }
+
+    @Test fun theAlbumListIsOneLinePerAlbumWithASliderAndARemoveThatAsksFirst() {
+        val html = view(base.copy(albums = rows(1.0, 4.5), album = base.album.copy(photoCount = 15_428)), "v.albumsHtml(s)")
+        assertTrue(html, html.contains("Family") && html.contains("Trip &quot;1&quot;"))
+        assertTrue("two albums are named as a set, with the pool", html.contains("ALBUMS") && html.contains("2 of 5") && html.contains("15428 photos in the mix"))
+        assertTrue("an album that is partly copies says so", html.contains("39 in the mix"))
+        assertEquals("a slider for each album", 2, Regex("type='range'").findAll(html).count())
+        assertTrue("the weight 1 sits at its stop and says Normal", html.contains("value='1' data-weight-album=\"legacy\"") && html.contains("<output>Normal</output>"))
+        assertTrue("a weight between stops sits at the nearest and says what it is", html.contains("value='5' data-weight-album=\"k3a9x1\"") && html.contains("<output>4.5 times as often</output>"))
+        assertTrue(html, html.contains("aria-valuetext=\"Normal\"") && html.contains("aria-label=\"How often Family comes up\""))
+        assertFalse("no number box and no Set button", html.contains("type='number'") || html.contains("value='albumWeight'"))
         assertEquals("one Remove for each album", 2, Regex("value='removeAlbum'").findAll(html).count())
-        assertTrue(html, html.contains("name='albumId' value=\"k3a9xz\""))
-        assertTrue("removing asks first, with the title escaped", html.contains("data-confirm=\"Remove Trip &quot;2026&quot;?"))
+        assertTrue(html, html.contains("name='albumId' value=\"k3a9x1\""))
+        assertTrue("removing asks first, with the title escaped", html.contains("data-confirm=\"Remove Trip &quot;1&quot;?"))
+        assertTrue("the order that decides duplicates is said", html.contains("checked in the order added"))
+        assertFalse("the page does not show the pending count or the refresh time here", html.contains("waiting to display") || html.contains("Last refreshed"))
         assertFalse("the link of an album is never listed", html.contains("http"))
+    }
+
+    @Test fun oneAlbumHasNoSliderBecauseAWeightNeedsAnotherAlbum() {
+        val html = view(base.copy(albums = rows(1.0)), "v.albumsHtml(s)")
+        assertFalse(html, html.contains("type='range'")); assertFalse(html.contains("checked in the order added"))
+        assertTrue(html, html.contains("ALBUM") && html.contains("1 of 5") && html.contains("Remove"))
+    }
+
+    @Test fun theFifthAlbumSaysThereIsNoRoomAndAnEmptyListSaysWhatToDo() {
+        assertTrue(view(base.copy(albums = rows(1.0, 1.0, 1.0, 1.0, 1.0)), "v.albumsHtml(s)").contains("Remove one to add another"))
+        assertFalse(view(base.copy(albums = rows(1.0, 1.0, 1.0, 1.0)), "v.albumsHtml(s)").contains("Remove one to add another"))
         assertTrue(view(base.copy(albums = emptyList()), "v.albumsHtml(s)").contains("No album is connected yet"))
+    }
+
+    /**
+     * Moves the weight slider of the album "legacy" through [values] (slider positions, one change event each, without waiting between them) on the page's own
+     * script, with [reply] as the frame's answer to the save and [next] as the state the page reads afterwards. Reports the saves sent, the message shown,
+     * the slider's position afterwards and what the album list holds. [focused] puts the slider in the list as the element being used.
+     */
+    private fun runWeight(state: FrameApi.Snapshot, next: FrameApi.Snapshot, values: List<String>, reply: String, focused: Boolean = false): String {
+        assumeTrue("Node.js is not installed", node != null)
+        val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()), FrameApi.stateJson(state))
+        val page = Regex("<script>(.*?)</script>", RegexOption.DOT_MATCHES_ALL).findAll(html).last().groupValues[1]
+        val dir = kotlin.io.path.createTempDirectory("frameweight").toFile()
+        try {
+            val script = File(dir, "page.js").apply { writeText(page) }
+            val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
+            val nextJson = File(dir, "next.json").apply { writeText(FrameApi.stateJson(next)) }
+            val sections = File(dir, "sections.json").apply { writeText(FrameApi.sectionsJson()) }
+            val program = """
+                const fs=require('fs');const els={};const handlers={};const requests=[];const stateText=fs.readFileSync(process.argv[2],'utf8');const nextText=fs.readFileSync(process.argv[3],'utf8');
+                function el(id){if(!els[id]){els[id]={id,dataset:{},style:{},className:'',_t:'',_h:'',hidden:false,elements:[],tabIndex:0,naturalWidth:0,src:'',
+                  get textContent(){return this._t},set textContent(v){this._t=String(v)},get innerHTML(){return this._h},set innerHTML(v){this._h=String(v)},
+                  setAttribute(){},getAttribute(){return null},addEventListener(){},focus(){},replaceWith(){},querySelectorAll(){return []},
+                  querySelector(){return el(id+'>child')},getBoundingClientRect(){return {left:0,top:0,width:1,height:1}}};}return els[id];}
+                const slider={tagName:'INPUT',type:'range',dataset:{weightAlbum:'legacy'},value:'1',nextElementSibling:{textContent:''},setAttribute(){}};
+                const list=el('albumList');list.contains=x=>x===slider;
+                const document={activeElement:process.argv[6]==='focused'?slider:null,
+                  getElementById:id=>id==='frameState'?{textContent:stateText}:id==='frameSections'?{textContent:fs.readFileSync(process.argv[4],'utf8')}:el(id),
+                  querySelector:q=>q.includes('option')?null:el('q:'+q),querySelectorAll:()=>[],addEventListener:(t,f)=>{(handlers[t]=handlers[t]||[]).push(f);},createElement:()=>el('created'),body:{appendChild(){}}};
+                const window={getSelection:()=>null,open(){},addEventListener(){},isSecureContext:false};
+                const reply=process.argv[5];
+                const fetchStub=(u,o)=>{u=String(u);requests.push({url:u,body:o&&o.body||null});
+                  const body=u.includes('/api/action/albumWeight')?JSON.parse(reply):u.includes('/api/state')?JSON.parse(nextText):{ok:true};return Promise.resolve({ok:true,json:async()=>body});};
+                new Function('document','window','location','history','fetch','setTimeout','clearTimeout','navigator',fs.readFileSync(process.argv[1],'utf8'))(
+                  document,window,{search:'?key=k',hash:'',href:'https://x/?key=k'},{replaceState(){}},fetchStub,()=>0,()=>{},{});
+                const before=list.innerHTML;
+                (async()=>{for(const v of JSON.parse(process.argv[7])){slider.value=v;for(const f of handlers.change||[])f({target:slider});}
+                  for(let i=0;i<40;i++)await new Promise(r=>setImmediate(r));
+                  process.stdout.write(JSON.stringify({saves:requests.filter(r=>r.url.includes('albumWeight')),message:el('actionResult')._t,value:slider.value,listChanged:list.innerHTML!==before,list:list.innerHTML}));})().catch(e=>{console.error(e&&e.stack||e);process.exit(2);});
+            """.trimIndent()
+            val values = values.joinToString(",", "[", "]") { "\"$it\"" }
+            val process = ProcessBuilder(node, "-e", program, script.path, json.path, nextJson.path, sections.path, reply, if (focused) "focused" else "free", values).redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().readText()
+            assertEquals("node: $out", 0, process.waitFor())
+            return out
+        } finally { dir.deleteRecursively() }
+    }
+
+    private val ok = """{"ok":true,"message":"Each photo ..."}"""
+
+    @Test fun releasingTheSliderSavesTheStopsWeightAndThenShowsWhatTheFrameHolds() {
+        val out = runWeight(base.copy(albums = rows(1.0, 1.0)), base.copy(albums = rows(4.0, 1.0)), listOf("5"), ok)
+        assertTrue(out, out.contains("\"url\":\"/api/action/albumWeight?key=k\"") && out.contains("albumId=legacy&weight=4"))
+        assertEquals("one save", 1, Regex("albumWeight\\?").findAll(out).count())
+        assertTrue(out, out.contains("\"message\":\"Saved.\""))
+        assertTrue("the list then shows the weight the frame holds", out.contains("value='5' data-weight-album=") && out.contains("4 times as often"))
+    }
+
+    @Test fun aRefusedSaveGivesTheReasonAndPutsTheSliderBack() {
+        val out = runWeight(base.copy(albums = rows(1.0, 1.0)), base.copy(albums = rows(1.0, 1.0)), listOf("7"), """{"ok":false,"message":"That album is not connected."}""")
+        assertTrue(out, out.contains("\"message\":\"That album is not connected.\"")); assertTrue("back at the stop of the saved weight", out.contains("\"value\":\"1\""))
+    }
+
+    @Test fun twoQuickMovesOfOneSliderSaveOnlyTheLastOne() {
+        val out = runWeight(base.copy(albums = rows(1.0, 1.0)), base.copy(albums = rows(6.0, 1.0)), listOf("3", "6"), ok)
+        assertEquals(out, 1, Regex("albumWeight\\?").findAll(out).count())
+        assertTrue(out, out.contains("weight=6") && !out.contains("weight=3"))
+    }
+
+    @Test fun theRefreshDoesNotReplaceTheListWhileTheSliderIsInUse() {
+        val used = runWeight(base.copy(albums = rows(1.0, 1.0)), base.copy(albums = rows(1.0, 1.0).map { it.copy(title = "Renamed") }), listOf("5"), ok, focused = true)
+        assertTrue(used, used.contains("\"listChanged\":false") && !used.contains("Renamed"))
+        val free = runWeight(base.copy(albums = rows(1.0, 1.0)), base.copy(albums = rows(1.0, 1.0).map { it.copy(title = "Renamed") }), listOf("5"), ok)
+        assertTrue(free, free.contains("\"listChanged\":true") && free.contains("Renamed"))
     }
 
     private val payload = "<script>alert('private')</script>"

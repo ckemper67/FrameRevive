@@ -1319,8 +1319,9 @@ class MainActivity : Activity() {
                 }
                 val shared = reader.syncShared(link, progress)
                 val fresh = shared.photos
+                // The weight is read as late as it can be: it may have been changed on the page while the album was being read.
                 val updated = SavedAlbum(previous?.id ?: AlbumReads.newId(albums.map { it.id }.toSet()), link, shared.title, fresh, shared.share, shared.itemCount ?: fresh.size,
-                    System.currentTimeMillis(), previous?.weight ?: 1.0, previous?.sourceId ?: "shared")
+                    System.currentTimeMillis(), albums.firstOrNull { it.id == previous?.id }?.weight ?: 1.0, previous?.sourceId ?: "shared")
                 fun withUpdated(list: List<SavedAlbum>) = if (list.any { it.id == updated.id }) list.map { if (it.id == updated.id) updated else it } else list + updated
                 // Sorted once here, on the sync thread: the deck cannot afford to sort 15,000 photos per rebuild.
                 val combined = combine(withUpdated(albums))
@@ -1395,6 +1396,17 @@ class MainActivity : Activity() {
             }
             handler.post { if (!closed && albums.none { it.link == link }) readAlbum(null, link) { handler.post { startPass(null, evenIfAsleep = true) } } }
         }
+    }
+
+    /** How much more often each photo of an album is drawn than one of an album at weight 1 (see [AlbumWeights]). The next plan uses it; the one in progress plays out. */
+    private fun setAlbumWeight(id: String, weight: Double) {
+        val target = albums.firstOrNull { it.id == id } ?: return
+        if (target.weight == weight) return
+        val updated = target.copy(weight = weight)
+        updateAlbums { list -> list.map { if (it.id == id) updated else it } }
+        events.emit("sync", "album_weight", mapOf("album" to id, "weight" to weight))
+        rebuild(); planPreloads()
+        network.execute { runCatching { saveAlbum(updated) } }
     }
 
     /**
@@ -1795,6 +1807,16 @@ class MainActivity : Activity() {
                     if (syncing.get()) return "An album check is already running. Try again when it finishes."
                     handler.post { addAlbum(link) }
                     "Reading the new album without account cookies. It joins the others when the read succeeds; the albums already connected keep playing."
+                }
+                "albumWeight" -> {
+                    // A refusal is thrown, not returned, so the page's slider goes back to where it was and shows why.
+                    val id = fields["albumId"]?.trim().orEmpty()
+                    require(id.length in 1..16) { "Choose an album." }
+                    val weight = requireNotNull(AlbumReads.weight(fields["weight"])) { "Choose a weight from ${AlbumReads.MIN_WEIGHT} to ${AlbumReads.MAX_WEIGHT.toInt()}." }
+                    val target = albums.firstOrNull { it.id == id }
+                    require(target != null) { "That album is not connected." }
+                    handler.post { setAlbumWeight(id, weight) }
+                    "Each photo of ${target.title} now comes up about $weight times as often as a photo of an album at weight 1."
                 }
                 "removeAlbum" -> {
                     val id = fields["albumId"]?.trim().orEmpty()
