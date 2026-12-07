@@ -46,10 +46,10 @@ object FrameApi {
         linkedMapOf("fields" to s.fields.sorted(), "checkboxes" to s.checkboxes.sorted(), "prefixes" to s.prefixes.sorted()) })
 
     /** Actions the API runs. "save" is not here (settings go through their own section) and neither is the APK upload. */
-    val actions = setOf("next", "previous", "pause", "resume", "favorite", "flag", "refresh", "sharedAlbum", "favoritesAlbum", "checkFavoritesAlbum",
+    val actions = setOf("next", "previous", "pause", "resume", "favorite", "flag", "refresh", "sharedAlbum", "removeAlbum", "favoritesAlbum", "checkFavoritesAlbum",
         "deleteCollage", "importFavorites", "previewCollage", "allowInstalls", "installApk", "discardApk", "releaseOwner")
     /** The only parameters an action may carry. */
-    private val actionParameters = setOf("sharedLink", "favoritesLink", "favoritesImport", "id")
+    private val actionParameters = setOf("sharedLink", "favoritesLink", "favoritesImport", "id", "albumId")
 
     // ---- The state: data only. Numbers, booleans, ids and times; the wording belongs to the page. ----
     //
@@ -61,6 +61,8 @@ object FrameApi {
     /** One clickable area of the picture on screen, as shares of its width and height, with the Google Photos address it opens. */
     data class Tile(val left: Double, val top: Double, val right: Double, val bottom: Double, val url: String)
     data class Health(val needsSetup: Boolean, val legacySession: Boolean, val shared: Boolean, val syncing: Boolean, val busy: Boolean, val setupMessage: String?)
+    /** One connected album: its [id] (what removing it takes), [photos] it holds, how many of them are [inPool] (the rest are copies of an earlier album's), and when it was [lastRead]. It carries no link. */
+    data class AlbumRow(val id: String, val title: String, val photos: Int, val inPool: Int, val lastRead: Long?, val weight: Double)
     data class Album(val title: String, val sharedLink: String?, val photoCount: Int, val pending: Int, val lastSuccessfulSync: Long?, val lastSyncAttempt: Long?, val lastCountCheck: Long?,
                      val observedCount: Int?, val lastSyncError: String?, val lastCountError: String?, val lastPhotoError: String?, val lastPhotoErrorAt: Long?)
     /** What is on screen. [caption] is the dates the frame shows, as it shows them; [collage] and [pair] are false for a single photo; [starred] is true when
@@ -95,7 +97,9 @@ object FrameApi {
     data class Update(val status: String, val installAllowed: Boolean, val staged: Boolean, val updateResult: String?)
     data class Snapshot(val version: String, val timeMs: Long, val zoneId: String, val zoneOffsetSeconds: Int, val health: Health, val album: Album, val now: Now,
                         val favorites: Favorites, val settings: Settings, val deck: Deck, val preload: Preload, val collages: Collages, val pairs: Pairs,
-                        val device: Device, val update: Update, val previewNote: String?, val build: String = "")
+                        val device: Device, val update: Update, val previewNote: String?, val build: String = "",
+                        /** Every connected album, in play order. [album] is still the first one, for callers written before there were several. */
+                        val albums: List<AlbumRow> = emptyList())
 
     /** The snapshot as JSON. It has no field for the controls address, the certificate fingerprint, the favorites backup or the lists of starred
      *  photos and saved collages. The album's own link ([Album.sharedLink], which carries its share key, as on the page) is the one address with a key in it;
@@ -105,7 +109,8 @@ object FrameApi {
         "health" to s.health.fields(), "album" to s.album.fields(), "now" to s.now.fields(), "favorites" to s.favorites.fields(), "settings" to s.settings.fields(),
         "deck" to s.deck.fields(), "preload" to linkedMapOf("state" to s.preload.state, "entries" to s.preload.entries.map { linkedMapOf("takenMs" to it.takenMs, "status" to it.status) }),
         "collages" to s.collages.fields(), "pairs" to s.pairs.fields(), "device" to s.device.fields(), "update" to s.update.fields(),
-        "previewNote" to s.previewNote))
+        "previewNote" to s.previewNote,
+        "albums" to s.albums.map { linkedMapOf("id" to it.id, "title" to it.title, "photos" to it.photos, "inPool" to it.inPool, "lastRead" to it.lastRead, "weight" to it.weight) }))
 
     private fun Health.fields() = linkedMapOf("needsSetup" to needsSetup, "legacySession" to legacySession, "shared" to shared, "syncing" to syncing, "busy" to busy, "setupMessage" to setupMessage)
     private fun Album.fields() = linkedMapOf("title" to title, "sharedLink" to sharedLink, "photoCount" to photoCount, "pending" to pending, "lastSuccessfulSync" to lastSuccessfulSync, "lastSyncAttempt" to lastSyncAttempt,

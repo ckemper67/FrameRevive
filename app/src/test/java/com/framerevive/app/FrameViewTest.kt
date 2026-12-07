@@ -18,7 +18,7 @@ class FrameViewTest {
         try {
             val script = File(dir, "view.js").apply { writeText(FrameWeb.viewScript) }
             val json = File(dir, "state.json").apply { writeText(FrameApi.stateJson(state)) }
-            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,staleBuild,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumSummaryHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
+            val program = "const fs=require('fs');const v=new Function(fs.readFileSync(process.argv[1],'utf8')+';return {retryDelay,staleBuild,sectionOf,sectionFieldNames,autosaveBody,typedDirty,requestsFor,esc,formatTime,formatShort,formatDay,sourceText,albumsHtml,legacyNoticeHtml,connectionHtml,gestureHtml,powerHtml,updateHtml,offsetText,frameClockHtml,themeLabel,preloadView,favoriteAlbumSummaryText,favoriteAlbumStatusText,returnInterval,favoriteSummaryText,favoriteLogText,captionText,healthView,albumLineHtml,playbackHtml};')();" +
                 "const s=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write(String(eval(process.argv[3])));"
             val process = ProcessBuilder(node, "-e", program, script.path, json.path, expression).redirectErrorStream(true).start()
             val out = process.inputStream.bufferedReader().readText()
@@ -131,14 +131,28 @@ class FrameViewTest {
         assertFalse("no check yet means no checked part", view(base, "v.albumLineHtml(s)").contains("checked"))
     }
 
+    @Test fun theAlbumListShowsEveryAlbumWithARemoveThatAsksFirst() {
+        val rows = listOf(FrameApi.AlbumRow("legacy", "Family", 15_500, 15_389, 1_700_000_000_000L, 1.0), FrameApi.AlbumRow("k3a9xz", "Trip \"2026\"", 151, 132, null, 1.0))
+        val html = view(base.copy(albums = rows), "v.albumsHtml(s)")
+        assertTrue(html, html.contains("Family") && html.contains("Trip &quot;2026&quot;"))
+        assertTrue("two albums are named as a set", html.contains("ALBUMS") && html.contains("2 connected"))
+        assertTrue("an album that is partly copies says so", html.contains("132 in the mix"))
+        assertEquals("one Remove for each album", 2, Regex("value='removeAlbum'").findAll(html).count())
+        assertTrue(html, html.contains("name='albumId' value=\"k3a9xz\""))
+        assertTrue("removing asks first, with the title escaped", html.contains("data-confirm=\"Remove Trip &quot;2026&quot;?"))
+        assertFalse("the link of an album is never listed", html.contains("http"))
+        assertTrue(view(base.copy(albums = emptyList()), "v.albumsHtml(s)").contains("No album is connected yet"))
+    }
+
     private val payload = "<script>alert('private')</script>"
     private fun withHealth(f: (FrameApi.Health) -> FrameApi.Health) = base.copy(health = f(base.health))
 
     @Test fun ownerTextCannotBecomeMarkupInAnyLiveBlock() {
         val hostile = base.copy(
             album = base.album.copy(title = payload, sharedLink = payload, lastSyncError = payload, lastCountError = payload, lastPhotoError = payload, lastPhotoErrorAt = 1L),
+            albums = listOf(FrameApi.AlbumRow("a1", payload, 3, 2, 1L, 1.0)),
             device = base.device.copy(lastGesture = payload, lastPowerEvent = payload), update = base.update.copy(status = payload, updateResult = payload))
-        listOf("v.albumSummaryHtml(s)", "v.albumLineHtml(s)", "v.connectionHtml(s)", "v.gestureHtml(s)", "v.healthView(s).html", "v.updateHtml(s)").forEach { call ->
+        listOf("v.albumsHtml(s)", "v.albumLineHtml(s)", "v.connectionHtml(s)", "v.gestureHtml(s)", "v.healthView(s).html", "v.updateHtml(s)").forEach { call ->
             val html = view(hostile, call)
             assertFalse("$call: $html", html.contains("<script>")); assertTrue("$call: $html", html.contains("&lt;script&gt;"))
         }
@@ -242,7 +256,7 @@ class FrameViewTest {
         val first = withHealth { it.copy(setupMessage = "Connected. Displaying Family.") }
         val result = runPage(first, first.copy(now = base.now.copy(playbackPaused = true), album = base.album.copy(title = "Polled title")))["json"].orEmpty()
         val before = result.substringAfter("\"before\":").substringBefore(",\"after\":")
-        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteLog", "albumSource", "albumSummary", "setupStatus", "sourceNotice", "connectionStatus", "gestureStatus",
+        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteLog", "albumList", "setupStatus", "sourceNotice", "connectionStatus", "gestureStatus",
             "powerStatus", "updateStatus", "frameClock", "holidayStatus", "preloadSummary", "preloadDetails", "collageLine", "pairLine", "previewNote", "favoriteAlbumSummary",
             "favoriteAlbumStatus").forEach { id -> assertTrue("$id is drawn on load", before.contains("\"$id\":")) }
         assertTrue("the first draw shows the embedded state", before.contains("value=\\\"pause\\\"") && !before.contains("Polled title"))

@@ -90,7 +90,7 @@ class MainActivity : Activity() {
     /** Consecutive download failures and the time each photo may be tried again, with jittered backoff. */
     private val fetchAttempts = java.util.concurrent.ConcurrentHashMap<String,Int>()
     private val fetchRetryAt = java.util.concurrent.ConcurrentHashMap<String,Long>()
-    private val syncRetry = Runnable { if(!closed) sync() }
+    private val syncRetry = Runnable { if(!closed) startPass(AlbumReads.STALE_MS, evenIfAsleep = true) }
     private var syncAttempts = 0
     /** Photo ids with a cache file. Maintained as files are written, so planning never stats thousands of paths. */
     private val cachedIds: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
@@ -166,7 +166,12 @@ class MainActivity : Activity() {
     @Volatile private var shownAt = 0L
     private val network = Executors.newSingleThreadExecutor()
     private val syncing = AtomicBoolean(false)
-    private val checkingCount = AtomicBoolean(false)
+    private val passRunning = AtomicBoolean(false)
+    private val passLock = Any()
+    private var passStartedAt = 0L
+    /** A pass asked for while one was running; it starts when that one ends, as thorough as the most thorough ask. */
+    private var passQueued = false
+    private var passQueuedOlderThan: Long? = null
     private val priorityIds by lazy { LinkedHashSet(prefs.getStringSet("priorityIds", emptySet()).orEmpty()) }
     private lateinit var client: PrivatePhotosClient
     private lateinit var holidayBorder: HolidayBorderView
@@ -210,6 +215,12 @@ class MainActivity : Activity() {
      */
     @Volatile private var albums = emptyList<SavedAlbum>()
     private val albumsLock = Any()
+    /** Photos of removed albums whose play history is still kept, and the file that holds them. */
+    @Volatile private var removedHistory = RemovedHistory()
+    private val removedHistoryFile by lazy { File(filesDir, "removed-history.tsv") }
+    /** The play order of the albums, which decides the album that keeps a photo two of them hold; the ids are random, so it cannot be read from the file names. */
+    private val albumOrderFile by lazy { File(filesDir, "albums-order.txt") }
+    private fun saveAlbumOrder() { runCatching { PrivatePhotosClient.writeAtomic(albumOrderFile, AlbumStore.orderText(albums.map { it.id }).toByteArray(Charsets.UTF_8)) } }
     private fun updateAlbums(change: (List<SavedAlbum>) -> List<SavedAlbum>) = synchronized(albumsLock) { albums = change(albums) }
     /** The second shared album ("Frame favorites"): its photos are favorites as they are. */
     @Volatile private var favoriteAlbum = emptyList<FramePhoto>()
@@ -222,7 +233,6 @@ class MainActivity : Activity() {
     @Volatile private var favoriteAlbumNote = ""
     /** The favorites album's size as Google reported it at the last read, to tell by the two-minute count check that it changed. -1 when unknown. */
     @Volatile private var favoriteAlbumCount = -1
-    private val checkingFavoriteCount = AtomicBoolean(false)
     @Volatile private var favoritesReady = false
     @Volatile private var lastMerge = FavoriteAlbum.Merged(emptyList(), 0, 0)
     private val syncingFavorites = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -231,6 +241,8 @@ class MainActivity : Activity() {
     private var day = LocalDate.now()
     private var index by chooser::index
     private val history = PhotoHistory<FrameSlide> { it.id }
+    /** Stands for the favorites album in a pass over the albums; an album's own id is six characters, so it cannot be this. */
+    private val FAVORITES_ITEM = "favorites"
     private val DATE_ON_PICTURE = "picture"
     private val DATE_UNDER_GROUP = "group"
     // Until albums can be added, the album that is read, checked and named on the page is the first one.
@@ -298,14 +310,11 @@ class MainActivity : Activity() {
     private val advance = Runnable { if (!playbackPaused) showNext() }
     private val hide = Runnable { if (displayed) controls.visibility = View.GONE }
     private val refresh = object : Runnable {
-        override fun run() { sync(); syncFavoriteAlbum(); handler.postDelayed(this, RefreshSchedule.INTERVAL_MS) }
+        override fun run() { startPass(AlbumReads.STALE_MS, evenIfAsleep = true); syncFavoriteAlbum(); handler.postDelayed(this, RefreshSchedule.INTERVAL_MS) }
     }
     // A round of each size check starts every two minutes; a failed attempt is retried a few times inside the round (see [CheckSchedule]), never by waiting longer.
     private val countCheck = object : Runnable {
-        override fun run() { checkAlbumCount(); handler.postDelayed(this, CheckSchedule.ROUND_MS) }
-    }
-    private val favoriteCountCheck = object : Runnable {
-        override fun run() { checkFavoriteCount(); handler.postDelayed(this, CheckSchedule.ROUND_MS) }
+        override fun run() { startPass(null); handler.postDelayed(this, CheckSchedule.ROUND_MS) }
     }
     private val clock = object : Runnable {
         override fun run() { updateHoliday(); checkSchedule(); handler.postDelayed(this, 30_000) }
@@ -406,7 +415,7 @@ class MainActivity : Activity() {
         }
         controls.addView(buttons)
         buttons = LinearLayout(this)
-        button("Refresh") { sync() }
+        button("Refresh") { startPass(0, evenIfAsleep = true) }
         button("Settings") { settings() }
         button("Close") { handler.post { hideControls() } }
         controls.addView(buttons)
@@ -477,7 +486,6 @@ class MainActivity : Activity() {
         // whole album again at every start. The count check below still starts a read at once when the album has changed.
         handler.postDelayed(refresh, RefreshSchedule.firstDelay(System.currentTimeMillis(), prefs.getLong("lastSuccessfulSync", 0L), photos.isNotEmpty()))
         handler.postDelayed(countCheck, 120_000)
-        handler.postDelayed(favoriteCountCheck, 120_000)
         handler.post(clock)
     }
 
@@ -485,7 +493,8 @@ class MainActivity : Activity() {
     private fun recordedAlbumCount(id: String): Int? = if (id == AlbumStore.LEGACY && prefs.contains("fullAlbumCount")) prefs.getInt("fullAlbumCount", 0) else null
 
     private fun loadAlbums() {
-        val loaded = AlbumStore.loadAll(filesDir, null, ::recordedAlbumCount)
+        removedHistory = runCatching { RemovedHistory.parse(removedHistoryFile.readText()) }.getOrDefault(RemovedHistory())
+        val loaded = AlbumStore.loadAll(filesDir, runCatching { AlbumStore.parseOrder(albumOrderFile.readText()) }.getOrNull(), ::recordedAlbumCount)
         check(loaded.any { it.photos.isNotEmpty() }) { "Photo index is empty." }
         albums = loaded
         val newest = loaded.maxOf { it.syncedAt }
@@ -510,7 +519,7 @@ class MainActivity : Activity() {
     private fun combine(albums: List<SavedAlbum>): Combined {
         if (favoritesReady && favoriteAlbum.isNotEmpty() && favorites.seed(favoriteAlbum.map { it.id }, System.currentTimeMillis()) > 0) saveFavorites()
         val pooled = AlbumPool.merge(albums.map { Album(it.title, it.photos, it.weight) })
-        val merged = FavoriteAlbum.merge(pooled.photos, favoriteAlbum, favorites.vetoed)
+        val merged = FavoriteAlbum.merge(pooled.photos, favoriteAlbum.map { if (it.source == AlbumPool.FAVORITE_SOURCE) it else it.copy(source = AlbumPool.FAVORITE_SOURCE) }, favorites.vetoed)
         lastMerge = merged
         return Combined(merged.photos, merged.photos.sortedByDescending { it.takenMs })
     }
@@ -570,7 +579,10 @@ class MainActivity : Activity() {
     /** Writes the play history off the UI thread; the file holds one short row per photo. */
     private fun flushHistory() {
         pendingPlays.set(0)
-        val albumIds = photos.map { it.id }.toSet()
+        val now = System.currentTimeMillis()
+        val expired = removedHistory.expired(now)
+        if (expired.size != removedHistory.size) { removedHistory = expired; runCatching { PrivatePhotosClient.writeAtomic(removedHistoryFile, expired.text().toByteArray(Charsets.UTF_8)) } }
+        val albumIds = photos.map { it.id }.toSet() + removedHistory.kept(now)
         val snapshot = PhotoDeck.pruned(playHistory, albumIds)
         historyWriter.execute { runCatching { PhotoDeck.save(historyFile, snapshot) } }
     }
@@ -610,37 +622,76 @@ class MainActivity : Activity() {
         chooser.load(cycle.playlist, photosByRecency.take(PlaybackEngine.RECENT_COLLAGE_POOL).map { it.id }.toSet(), cycle.excluded)
         preloader.clear()
     }
+    /**
+     * One pass over every album and then the favorites album, one at a time: each gets the cheap size check, and an album whose size changed, that has never
+     * been read, or whose last read is older than [olderThanMs] is read in full before the pass goes on (null asks for size changes only, 0 for every album).
+     * A pass asked for while one runs waits for it. The size checks wake a sleeping frame's network only when [evenIfAsleep].
+     */
+    private fun startPass(olderThanMs: Long?, evenIfAsleep: Boolean = false) {
+        if (closed || (!evenIfAsleep && (!active || sleeping))) return
+        synchronized(passLock) {
+            // A pass that has gone half an hour without ending is taken to be stuck, and this one goes ahead.
+            if (!passRunning.compareAndSet(false, true) && System.currentTimeMillis() - passStartedAt < 30 * 60_000L) {
+                passQueuedOlderThan = if (passQueued) listOfNotNull(passQueuedOlderThan, olderThanMs).minOrNull() else olderThanMs
+                passQueued = true
+                return
+            }
+            passStartedAt = System.currentTimeMillis()
+        }
+        val items = albums.filter { it.link.isNotBlank() }.map { it.id } + (if (favoriteAlbumLink.isNotBlank()) listOf(FAVORITES_ITEM) else emptyList())
+        SerialPass(items, { item, next -> if (item == FAVORITES_ITEM) checkFavorites(evenIfAsleep, next) else checkAlbum(item, olderThanMs, evenIfAsleep, next) }, {
+            var again = false; var againOlderThan: Long? = null
+            synchronized(passLock) { again = passQueued; againOlderThan = passQueuedOlderThan; passQueued = false; passQueuedOlderThan = null; passRunning.set(false) }
+            if (again) handler.post { startPass(againOlderThan, evenIfAsleep = true) }
+        }).start()
+    }
+
     private val checkRound by lazy { CheckRound(network = { network.execute(it) }, later = { ms, job -> handler.postDelayed(job, ms) }) }
 
-    private fun checkAlbumCount() {
-        if (closed || !active || sleeping || sharedLink.isBlank() || syncing.get() || !checkingCount.compareAndSet(false, true)) return
-        val source = sharedLink
+    /** The size check of one album, and its read when it is due; [next] runs once the album is dealt with, however that went. */
+    private fun checkAlbum(id: String, olderThanMs: Long?, evenIfAsleep: Boolean, next: () -> Unit) {
+        val album = albums.firstOrNull { it.id == id } ?: return next()
+        val label = if (id == AlbumStore.LEGACY) "main" else id
+        val wanted = { !closed && (evenIfAsleep || (active && !sleeping)) && albums.any { it.id == id && it.link == album.link } }
+        // Never read, or every album asked for: no size check is needed to know.
+        if (AlbumReads.wanted(album.itemCount, album.syncedAt, null, System.currentTimeMillis(), olderThanMs)) { handler.post { readAlbum(id, album.link, next) }; return }
+        var handedOn = false
         checkRound.start(
-            stillWanted = { !closed && active && !sleeping && sharedLink == source && !syncing.get() },
-            work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
+            stillWanted = wanted,
+            work = { PrivatePhotosClient(this, anonymous = true).sharedCount(album.link) },
             onSuccess = { count ->
-                events.emit("sync", "count_check", mapOf("album" to "main", "observed" to count, "known" to (albums.firstOrNull()?.itemCount ?: photos.size)))
+                handedOn = true
+                events.emit("sync", "count_check", mapOf("album" to label, "observed" to count, "known" to album.itemCount))
                 prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).apply()
                 handler.post {
-                    if (!closed && active && !sleeping && sharedLink == source && count != null && count != (albums.firstOrNull()?.itemCount ?: photos.size)) sync()
+                    val current = albums.firstOrNull { it.id == id }
+                    if (wanted() && current != null && AlbumReads.wanted(current.itemCount, current.syncedAt, count, System.currentTimeMillis(), olderThanMs)) readAlbum(id, current.link, next) else next()
                 }
             },
-            onGiveUp = { e -> events.emit("sync", "count_error", mapOf("album" to "main", "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e))); prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).apply() },
-            finished = { checkingCount.set(false) })
+            onGiveUp = { e ->
+                handedOn = true
+                events.emit("sync", "count_error", mapOf("album" to label, "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e)))
+                prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).apply()
+                handler.post { next() }
+            },
+            finished = { if (!handedOn) handler.post { next() } })
     }
+
     /** The same cheap size check for the favorites album: a changed size starts a read of it, so a photo added there shows up within minutes. */
-    private fun checkFavoriteCount() {
-        if (closed || !active || sleeping || favoriteAlbumLink.isBlank() || syncingFavorites.get() || !checkingFavoriteCount.compareAndSet(false, true)) return
+    private fun checkFavorites(evenIfAsleep: Boolean, next: () -> Unit) {
         val source = favoriteAlbumLink
+        if (source.isBlank() || syncingFavorites.get()) return next()
+        var handedOn = false
         checkRound.start(
-            stillWanted = { !closed && active && !sleeping && favoriteAlbumLink == source && !syncingFavorites.get() },
+            stillWanted = { !closed && (evenIfAsleep || (active && !sleeping)) && favoriteAlbumLink == source && !syncingFavorites.get() },
             work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
             onSuccess = { count ->
+                handedOn = true
                 prefs.edit().putLong("lastFavoriteCountCheck", System.currentTimeMillis()).apply()
-                handler.post { if (!closed && active && !sleeping && favoriteAlbumLink == source && count != null && count != favoriteAlbumCount) syncFavoriteAlbum() }
+                handler.post { if (!closed && favoriteAlbumLink == source && count != null && count != favoriteAlbumCount) syncFavoriteAlbum(); next() }
             },
-            onGiveUp = { }, // The hourly read still runs; the next round is two minutes away whatever happens here.
-            finished = { checkingFavoriteCount.set(false) })
+            onGiveUp = { handedOn = true; handler.post { next() } }, // The hourly read still runs; the next pass is two minutes away whatever happens here.
+            finished = { if (!handedOn) handler.post { next() } })
     }
     private fun hideControls() { controlsUntil = 0; controls.visibility = View.GONE; handler.removeCallbacks(hide) }
     private fun showControls() { controlsUntil = android.os.SystemClock.uptimeMillis() + 30_000; controls.visibility = View.VISIBLE; handler.removeCallbacks(hide); handler.postDelayed(hide, 30_000) }
@@ -1236,7 +1287,7 @@ class MainActivity : Activity() {
                     if (!displayed) showControls()
                     if (e.message?.contains("HTTP 403") == true && System.currentTimeMillis() - lastPhotoRecovery > 300_000) {
                         lastPhotoRecovery = System.currentTimeMillis()
-                        sync()
+                        startPass(0, evenIfAsleep = true)
                     }
                     val offline = (playlist.indices.filter { it >= index } + playlist.indices.filter { it < index }).firstOrNull { cached(playlist[it]).exists() }
                     if (offline != null) index = offline
@@ -1245,54 +1296,53 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun sync(targetId: String = albumId, targetTitle: String = title, targetShared: String = sharedLink) {
-        if (targetId.isBlank() || !syncing.compareAndSet(false, true)) return
+    /**
+     * Reads one album in full and saves it; [done] runs when the read is over, however it ended. [id] is the album's id, or null for an album not yet in the
+     * list, which joins it when the read succeeds: nothing is added by a read that fails. The slideshow keeps playing from the last complete list meanwhile.
+     */
+    private fun readAlbum(id: String?, link: String, done: () -> Unit = {}) {
+        if (link.isBlank() || !syncing.compareAndSet(false, true)) { done(); return }
         prefs.edit().putLong("lastSyncAttempt", System.currentTimeMillis()).apply()
-        albumSwitching = targetId != albumId || targetShared != sharedLink
-        setupMessage = "Loading $targetTitle. The existing slideshow continues until it is ready."
-        status.text = "$targetTitle · checking Google Photos…"
+        val label = albums.firstOrNull { it.id == id }?.title ?: "the new album"
+        albumSwitching = id == null
+        setupMessage = "Loading $label. The existing slideshow continues until it is ready."
+        status.text = "$label · checking Google Photos…"
         network.execute {
             try {
-                val changingAlbum = targetId != albumId || targetShared != sharedLink
+                val previous = albums.firstOrNull { it.id == id }
                 val existing = photos.associateBy { it.id }
                 val discovered = System.currentTimeMillis()
-                val reader = if (targetShared.isNotBlank()) PrivatePhotosClient(this, anonymous = true)
-                    else if (sharedLink.isNotBlank()) PrivatePhotosClient(this).apply { loadSavedSession() } else client
+                val reader = PrivatePhotosClient(this, anonymous = true)
                 val progress: (Int) -> Unit = { count ->
-                    if (albumSwitching) setupMessage = "Reading $targetTitle: $count photos…"
-                    handler.post { if (!closed) status.text = "$targetTitle · reading $count photos…" }
+                    if (albumSwitching) setupMessage = "Reading $label: $count photos…"
+                    handler.post { if (!closed) status.text = "$label · reading $count photos…" }
                 }
-                val shared = if (targetShared.isNotBlank()) reader.syncShared(targetShared, progress) else null
-                val actualTitle = shared?.title ?: targetTitle
-                val fresh = (shared?.photos ?: reader.sync(targetId, progress))
+                val shared = reader.syncShared(link, progress)
+                val fresh = shared.photos
+                val updated = SavedAlbum(previous?.id ?: AlbumReads.newId(albums.map { it.id }.toSet()), link, shared.title, fresh, shared.share, shared.itemCount ?: fresh.size,
+                    System.currentTimeMillis(), previous?.weight ?: 1.0, previous?.sourceId ?: "shared")
+                fun withUpdated(list: List<SavedAlbum>) = if (list.any { it.id == updated.id }) list.map { if (it.id == updated.id) updated else it } else list + updated
                 // Sorted once here, on the sync thread: the deck cannot afford to sort 15,000 photos per rebuild.
-                // The album read, as it will be kept. Reading a different album replaces the one in its place (the file keeps its name), with a weight of its own.
-                val current = albums.firstOrNull()?.takeIf { !changingAlbum }
-                val updated = SavedAlbum(current?.id ?: AlbumStore.LEGACY, targetShared, actualTitle, fresh, shared?.share, shared?.itemCount ?: fresh.size,
-                    System.currentTimeMillis(), current?.weight ?: 1.0, targetId)
-                val next = if (albums.any { it.id == updated.id }) albums.map { if (it.id == updated.id) updated else it } else albums + updated
-                val combined = combine(next)
+                val combined = combine(withUpdated(albums))
+                // The first read of an album gives no photo a first showing: a whole album would otherwise take the screen for hours.
                 val byRecency = combined.byRecency
-                    .map { p -> p.copy(discoveredMs = if (changingAlbum) 0 else existing[p.id]?.discoveredMs ?: discovered) }
+                    .map { p -> p.copy(discoveredMs = if (previous == null) 0 else existing[p.id]?.discoveredMs ?: discovered) }
                 saveAlbum(updated)
-                // The size also stays in the preferences, which the build before this one reads.
-                prefs.edit().putLong("lastSuccessfulSync", System.currentTimeMillis()).putInt("fullAlbumCount", updated.itemCount)
+                // The size also stays in the preferences for the album the build before this one knew, which reads it there.
+                prefs.edit().putLong("lastSuccessfulSync", System.currentTimeMillis()).apply { if (updated.id == AlbumStore.LEGACY) putInt("fullAlbumCount", updated.itemCount) }
                     .remove("nextSyncAttemptAt").apply()
-                events.emit("sync", "ok", mapOf("photos" to fresh.size))
+                events.emit("sync", "ok", mapOf("photos" to fresh.size, "album" to if (updated.id == AlbumStore.LEGACY) "main" else updated.id))
                 syncAttempts = 0
                 handler.removeCallbacks(syncRetry)
-                updateAlbums { list -> if (list.any { it.id == updated.id }) list.map { if (it.id == updated.id) updated else it } else list + updated }
-                val valid = combined.photos.map { cached(it).name }.toHashSet()
-                File(filesDir, "photo-cache").listFiles()?.filter { it.extension == "jpg" && it.name !in valid }?.forEach { it.delete() }
+                updateAlbums(::withUpdated)
+                if (previous == null) saveAlbumOrder()
+                cleanPhotoCache(combined.photos)
                 handler.post {
                     if (!closed) {
-                        // Refresh history URLs and remove deleted items while retaining navigation within this album.
-                        if (changingAlbum) { history.clear(); chooser.resetForAlbum() } else {
-                            val updated=combined.photos.associateBy { it.id }
-                            history.transform { old -> old.photos.mapNotNull { updated[it.id] }.takeIf { it.size == old.photos.size }?.let { FrameSlide(it, old.mode) } }
-                        }
-                        if (changingAlbum) priorityIds.clear()
-                        else priorityIds.addAll(combined.photos.filter { it.id !in existing }.map { it.id })
+                        // Refresh history URLs and remove deleted items while retaining navigation within the albums.
+                        val refreshed = combined.photos.associateBy { it.id }
+                        history.transform { old -> old.photos.mapNotNull { refreshed[it.id] }.takeIf { it.size == old.photos.size }?.let { FrameSlide(it, old.mode) } }
+                        if (previous != null) priorityIds.addAll(combined.photos.filter { it.id !in existing }.map { it.id })
                         priorityIds.retainAll(combined.photos.map { it.id }.toSet())
                         prefs.edit().putStringSet("priorityIds", priorityIds.toSet()).apply()
                         val hasAdditions = priorityIds.isNotEmpty()
@@ -1300,9 +1350,9 @@ class MainActivity : Activity() {
                         chooser.forgetCollagePlan()
                         client = reader
                         photos = combined.photos; photosByRecency = byRecency; rebuild(); planPreloads()
-                        setupMessage = "Connected${if (targetShared.isNotBlank()) " through shared link (no account cookies)" else ""}. Displaying $title (${combined.photos.size} photos)."
-                        status.text = "$title · ${combined.photos.size} photos\nUpdated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())} · checks hourly"
-                        if ((!displayed || changingAlbum || hasAdditions) && active && (!playbackPaused || !displayed || changingAlbum)) { slideCause = "album change"; showNext() }
+                        setupMessage = "Connected through shared link (no account cookies). Displaying ${combined.photos.size} photos from ${albums.size} album${if (albums.size == 1) "" else "s"}."
+                        status.text = "${albums.joinToString(" + ") { it.title }} · ${combined.photos.size} photos\nUpdated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())} · checks every two minutes"
+                        if ((!displayed || previous == null || hasAdditions) && active && (!playbackPaused || !displayed || previous == null)) { slideCause = "album change"; showNext() }
                     }
                 }
             } catch (e: Exception) {
@@ -1315,14 +1365,65 @@ class MainActivity : Activity() {
                     handler.removeCallbacks(syncRetry)
                     handler.postDelayed(syncRetry, wait)
                 }
-                events.emit("sync", "error", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e), "class" to e.javaClass.simpleName))
-                setupMessage = "Could not update album: ${safeMessage(e)}. Your previous album remains selected."
-                handler.post { if (!closed) status.text = "$title\n${safeMessage(e)}\nKeeping the last complete photo index." }
+                events.emit("sync", "error", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e), "class" to e.javaClass.simpleName, "album" to (id ?: "new")))
+                setupMessage = "Could not update $label: ${safeMessage(e)}. The albums already connected keep playing."
+                handler.post { if (!closed) status.text = "$label\n${safeMessage(e)}\nKeeping the last complete photo index." }
             } finally {
                 syncing.set(false)
-                handler.post {
-                    albumSwitching = false
-                }
+                handler.post { albumSwitching = false }
+                done()
+            }
+        }
+    }
+
+    /** Deletes cached pictures that no photo of [pool] is: after a read, and when an album leaves. Runs on a worker thread. */
+    private fun cleanPhotoCache(pool: List<FramePhoto>) {
+        val valid = pool.map { cached(it).name }.toHashSet()
+        File(filesDir, "photo-cache").listFiles()?.filter { it.extension == "jpg" && it.name !in valid }?.forEach { it.delete() }
+    }
+
+    /**
+     * Connects another shared album. The link is opened with the cheap size request first, so one that does not open adds nothing and says why; a link that
+     * opens is read in full and joins the albums when that succeeds, and a pass then checks the others.
+     */
+    private fun addAlbum(link: String) {
+        network.execute {
+            try { PrivatePhotosClient(this, anonymous = true).sharedCount(link) } catch (e: Exception) {
+                setupMessage = "That link did not open (${safeMessage(e)}). Nothing was added."
+                events.emit("sync", "add_refused", mapOf("what" to FrameDiagnostics.errorSummary(safeMessage(e))))
+                return@execute
+            }
+            handler.post { if (!closed && albums.none { it.link == link }) readAlbum(null, link) { handler.post { startPass(null, evenIfAsleep = true) } } }
+        }
+    }
+
+    /**
+     * Takes an album off: its photos leave the slideshow at once, its file and cached pictures are deleted, and the play history of its photos is kept for
+     * [RemovedHistory.KEEP_MS] so that adding the album back does not make the frame forget what it showed.
+     */
+    private fun removeAlbum(id: String) {
+        val target = albums.firstOrNull { it.id == id } ?: return
+        updateAlbums { list -> list.filter { it.id != id } }
+        File(filesDir, AlbumStore.fileName(id)).delete()
+        saveAlbumOrder()
+        val now = System.currentTimeMillis()
+        removedHistory = removedHistory.with(target.photos.map { it.id }.filter { playHistory.containsKey(it) }, now)
+        runCatching { PrivatePhotosClient.writeAtomic(removedHistoryFile, removedHistory.text().toByteArray(Charsets.UTF_8)) }
+        events.emit("sync", "album_removed", mapOf("album" to id, "photos" to target.photos.size, "historyKept" to removedHistory.size))
+        network.execute {
+            val remaining = albums
+            val combined = combine(remaining)
+            cleanPhotoCache(combined.photos)
+            handler.post {
+                if (closed) return@post
+                val refreshed = combined.photos.associateBy { it.id }
+                history.transform { old -> old.photos.mapNotNull { refreshed[it.id] }.takeIf { it.size == old.photos.size }?.let { FrameSlide(it, old.mode) } }
+                priorityIds.retainAll(refreshed.keys); prefs.edit().putStringSet("priorityIds", priorityIds.toSet()).apply()
+                chooser.forgetCollagePlan()
+                photos = combined.photos; photosByRecency = combined.byRecency; rebuild(); planPreloads()
+                setupMessage = if (remaining.isEmpty()) "No album is connected. Add a shared album link on the Albums tab." else "Removed ${target.title}. Displaying ${combined.photos.size} photos from ${remaining.size} album${if (remaining.size == 1) "" else "s"}."
+                status.text = if (remaining.isEmpty()) "No album connected" else "${remaining.joinToString(" + ") { it.title }} · ${combined.photos.size} photos"
+                if (active && !playbackPaused && combined.photos.isNotEmpty()) { slideCause = "album change"; showNext() }
             }
         }
     }
@@ -1460,7 +1561,7 @@ class MainActivity : Activity() {
         if (intent.action == FramePower.WAKE || intent.action == FramePower.SLEEP)
             FramePower.record(this, "Scheduled display resumed")
         FramePower.schedule(this)
-        checkSchedule(force = true); if (!playbackPaused || !displayed) { slideCause = "resume"; showNext() }; planPreloads(); checkAlbumCount()
+        checkSchedule(force = true); if (!playbackPaused || !displayed) { slideCause = "resume"; showNext() }; planPreloads(); startPass(null)
     }
     override fun onPause() { proximityHand.stop(); front.stop(); events.emit("session", "pause"); events.flush(); flushQuality(); image.finishTransition(); preloader.clear(); setPhotoLoading(false); handler.removeCallbacks(holdStar); frontButtons.cancel(); buttonFade.stop(); stopLightSensor(); super.onPause(); active = false; generation++; handler.removeCallbacks(advance) }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -1588,7 +1689,9 @@ class MainActivity : Activity() {
             device = FrameApi.Device(hardwareSleep = FramePower.hasScreenControl(this), deviceOwner = updater.isDeviceOwner(), lastGesture = events.last("gesture", "wave")?.let { if (it.text("action") == "next") "Next photo" else "Previous photo" },
                 lastGestureAt = events.last("gesture", "wave")?.t, lastPowerEvent = events.last("power", "event")?.text("message"), nextWAKE = if (prefs.contains("nextWAKE")) ms("nextWAKE") else null),
             update = FrameApi.Update(status = updater.status, installAllowed = updater.installAllowed(), staged = updater.hasStaged(), updateResult = note("updateResult")),
-            previewNote = note("previewNote"))
+            previewNote = note("previewNote"),
+            albums = albums.mapIndexed { index, a ->
+                FrameApi.AlbumRow(a.id, a.title, a.photos.size, photos.count { it.source == index }, a.syncedAt.takeIf { it > 0 }, a.weight) })
     }
 
     /** The diagnostics report: built only when it is asked for (the log download and /api/diagnostics), never for a page load or a poll. */
@@ -1687,9 +1790,19 @@ class MainActivity : Activity() {
                 "sharedAlbum" -> {
                     val link = fields["sharedLink"]?.trim().orEmpty()
                     require(link.length in 1..2048)
+                    if (albums.any { it.link == link }) return "That album is already connected."
+                    if (albums.size >= AlbumReads.MAX_ALBUMS) return "At most ${AlbumReads.MAX_ALBUMS} albums can be connected. Remove one first."
                     if (syncing.get()) return "An album check is already running. Try again when it finishes."
-                    handler.post { sync("shared", "Shared album", link) }
-                    "Reading the shared album without account cookies. The previous album stays available until the complete scan succeeds."
+                    handler.post { addAlbum(link) }
+                    "Reading the new album without account cookies. It joins the others when the read succeeds; the albums already connected keep playing."
+                }
+                "removeAlbum" -> {
+                    val id = fields["albumId"]?.trim().orEmpty()
+                    require(id.length in 1..16)
+                    val target = albums.firstOrNull { it.id == id } ?: return "That album is not connected."
+                    if (syncing.get()) return "An album check is already running. Try again when it finishes."
+                    handler.post { removeAlbum(id) }
+                    "Removing ${target.title}. Its photos leave the slideshow now; their play history is kept for 30 days."
                 }
                 "importSession", "loadAlbums", "selectAlbum" -> "Signed-in session setup has been retired. Connect a shared album link that opens without signing in. Existing saved-session playback is unchanged."
                 "save" -> {
@@ -1800,7 +1913,7 @@ class MainActivity : Activity() {
                 "resume" -> { handler.post { setPlaybackPaused(false, "web") }; "Slideshow resumed." }
                 "next" -> { handler.post { slideCause = "web"; showNext() }; "Advancing to the next photo." }
                 "previous" -> { handler.post { slideCause = "web"; showPrevious() }; "Returning to the previous displayed photo, if available." }
-                "refresh" -> { handler.post { sync(); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }
+                "refresh" -> { handler.post { startPass(0, evenIfAsleep = true); syncFavoriteAlbum() }; "Refreshing your albums; the slideshow will keep playing." }
                 else -> "Unknown action."
             }
         } catch (e: Exception) { if (throwFailures) throw e; "Could not save. Use valid times, 10–300 seconds, 1–2000 recent photos, a 0–60 day memory window, and a 0–100 mix." }

@@ -37,6 +37,9 @@ class AlbumWeights(weights: List<Double>, val now: Long) {
  * pictures, and the still frame of a video is a poor one.
  */
 object AlbumPool {
+    /** The [FramePhoto.source] of a photo that came from the favorites album, which is not one of the albums and has no weight. */
+    const val FAVORITE_SOURCE = -1
+
     /**
      * [photos] is what playback works from, each marked with the position of its album in [FramePhoto.source].
      * [kept] and [hidden] count, per album, the photos in the pool and the photos left out as copies of an earlier album's.

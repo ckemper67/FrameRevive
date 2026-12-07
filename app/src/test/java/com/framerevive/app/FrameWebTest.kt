@@ -233,7 +233,7 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
 
     @Test fun eachTabHoldsTheJobsThePlanGivesIt() {
         assertTrue(panel("playlist").contains("value=\"previewCollage\"")); assertFalse(panel("advanced").contains("value=\"previewCollage\""))
-        assertTrue(panel("albums").contains("name=\"sharedLink\"")); assertTrue(panel("albums").contains("id=\"albumSummary\""))
+        assertTrue(panel("albums").contains("name=\"sharedLink\"")); assertTrue(panel("albums").contains("id=\"albumList\""))
         assertTrue(panel("advanced").contains("log=1")); assertFalse(panel("advanced").contains("diagnosticReport")); assertTrue(panel("advanced").contains("id=\"apkUpload\""))
         assertTrue(panel("advanced").contains("Controls address"))
         assertTrue(panel("home").contains("id=\"nowAlbum\""))
@@ -254,7 +254,7 @@ assertTrue(page.contains("name=\"collageTheme_anniversary\" checked"))
 
     @Test fun theServerPutsAnEmptyShellForEveryLiveBlockAndNoWording() {
         val html = FrameWeb.render(FrameWeb.State(emptyMap(), emptySet()))
-        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteSummary", "favoriteLog", "albumSource", "albumSummary", "setupStatus", "sourceNotice", "favoriteAlbumSummary",
+        listOf("everydayStatus", "playbackState", "nowAlbum", "favoriteSummary", "favoriteLog", "albumList", "setupStatus", "sourceNotice", "favoriteAlbumSummary",
             "favoriteAlbumStatus", "connectionStatus", "gestureStatus", "powerStatus", "updateStatus", "frameClock", "holidayStatus", "preloadSummary",
             "preloadDetails", "collageLine", "pairLine", "previewNote").forEach { id -> assertTrue("$id is an empty shell", Regex("id=\"$id\"[^>]*></").containsMatchIn(html)) }
         assertFalse("the page no longer re-reads itself for status", html.contains("fetch(location.href,{cache:'no-store'})"))

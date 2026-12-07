@@ -38,6 +38,10 @@ object AlbumStore {
         return listed + rest
     }
 
+    /** The play order as the file that keeps it holds it: one album id per line. */
+    fun orderText(ids: List<String>): String = ids.joinToString("") { "$it\n" }
+    fun parseOrder(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
     /**
      * Reads an album file. A file written before sizes were kept has no `itemCount`: it falls back to [recordedCount] (the size the old build kept
      * in its preferences), then to the number of photos, so the first start after an update sees no change and reads nothing.

@@ -34,6 +34,16 @@ class AlbumStoreTest {
         assertTrue(AlbumStore.order(emptySet(), listOf("x")).isEmpty())
     }
 
+    @Test fun theOrderOfTheAlbumsIsKeptAcrossARestart() {
+        val ids = listOf("k3a9xz", AlbumStore.LEGACY, "b2c4dd")
+        val saved = AlbumStore.parseOrder(AlbumStore.orderText(ids))
+        assertEquals(ids, saved)
+        // The ids are random, so by name alone the added albums would come in another order than they were added in.
+        assertEquals(ids, AlbumStore.order(ids.toSet(), saved))
+        assertEquals(listOf(AlbumStore.LEGACY, "b2c4dd", "k3a9xz"), AlbumStore.order(ids.toSet(), null))
+        assertEquals(emptyList<String>(), AlbumStore.parseOrder("\n \n"))
+    }
+
     @Test fun theFileTheFrameHasNowIsReadWithNoNewSizeAndNothingToRead() {
         val album = AlbumStore.parse(legacyText(), AlbumStore.LEGACY, recordedCount = 15_500)
         assertEquals("https://photos.app.goo.gl/x", album.link); assertEquals("Family", album.title); assertEquals("shared", album.sourceId)

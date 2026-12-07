@@ -38,7 +38,7 @@ album's link becomes remove plus add.
 ## Files and upgrade
 
 The first album keeps the file name `album.json`, so an update needs no migration and no re-read; later albums are
-`album-2.json` and so on. Each file is self-contained (link, title, photos, share key, item count, last read,
+`album-<id>.json` with a short random id that is never reused for another album. Each file is self-contained (link, title, photos, share key, item count, last read,
 weight). The retired signed-in album (an album id with no link) stays as an album with no link: it keeps playing, is
 not read again, can be removed, and cannot be added again.
 
@@ -48,10 +48,9 @@ On the Albums tab of the controls page. Each album is a row with its title, phot
 pool and **Remove**. There is no per-album refresh: the existing **Refresh albums** button starts a pass at once, as
 an add does, and the two-minute pass and hourly refresh do the rest. Links are never shown (they carry the access key); two albums with one title get a
 number. "Connect a shared album" becomes "Add an album": the link is checked first with the cheap `sharedCount` request,
-so a link that does not open adds nothing. A good link adds the album with a last-known size of -1 and starts a pass
-at once (see "Sync"), which reads the new album and checks all the others. Until that read succeeds the album is
-listed as "reading" and its photos are not in the pool; if the read fails, the pass retries it like any album whose
-size does not match, and the album can be removed meanwhile. The API gets `removeAlbum` (by album id), `sharedAlbum` adds instead of
+so a link that does not open adds nothing. A good link is read in full at once, and the album joins the list only when
+that read succeeds, so a failed add leaves nothing half-added (the status line says "Loading the new album" meanwhile,
+and the others keep playing); a pass then checks the other albums. The API gets `removeAlbum` (by album id), `sharedAlbum` adds instead of
 replacing (the same result when there is one album), and the state snapshot gets an `albums` list.
 
 Removing an album asks for confirmation, and then:
@@ -80,12 +79,14 @@ cheap `sharedCount` check through one `CheckRound`, and they can fire at the sam
   covers the whole pass. A pass must still end well before the next one starts, so the per-attempt cut-off stays.
 - **A changed size queues a read**, and reads run one at a time through the same serial path, so a pass that finds
   two changed albums reads them one after the other.
-- **Adding an album starts a pass at once**, without waiting for the timer. A new album's last-known size is -1,
-  which no real size equals (an empty album reports 0), so the pass always reads it, and it checks every other
-  album while it is there. The timer restarts from that pass, so two passes never run together; a pass already
-  running finishes first and the add's pass follows.
-- **A read that fails leaves the last-known size unchanged** (-1 for a new album), so the next pass tries again.
-  Only a successful read stores the size it was made for.
+- **Adding an album reads it at once**, without waiting for the timer, and starts a pass when the read is over, which
+  checks every other album. A pass asked for while one is running waits for it, so two never run together. An album
+  with no stored size (below 0) is always read whatever a check says; an empty album reports 0, which is a size.
+- **A read that fails leaves the stored size and read time unchanged**, so the next pass tries again. Only a
+  successful read stores them. The frame's own album, which has no stored size, takes it from the old `fullAlbumCount`
+  setting, so the first start after an update reads nothing.
+- **The play order is saved** (`albums-order.txt`, one id per line), because the albums' ids are random and the order
+  decides which album keeps a photo that two hold. The legacy album comes first when there is no saved order.
 - **Each album keeps its own last-known size, last check time and last read time in its file**, replacing the
   `fullAlbumCount`, `lastCountCheck`, `observedCount`, `lastFavoriteCountCheck` and `favoriteAlbumCount` values.
 - **One failure path.** A failed check logs a `count_error` event naming the album, for every album including
@@ -158,9 +159,11 @@ photo and 16 awake hours, steady state (rounds 100 to 300):
    single-album code path is unchanged (same ids, same report), but the before and after numbers were not diffed.
 3. Done (2026-12-07): `AlbumWeights`, taken by `PhotoDeck.deck`, `PhotoSelection.playlist` and `PlaybackEngine.buildCycle`
    (equal weights change nothing). Results are in "What Step 3 found".
-4. Store, per-album sync, the single timer with its serial pass over the albums and favorites, `source` wired
-   through, removal with the history keep.
-5. Controls page and API, with `FrameWebTest` and `FrameApiTest` cases.
+4. Done (2026-12-07): the store and its wiring (4a, on the frame and checked), then the single timer with its serial
+   pass, `readAlbum`, add and remove, and the 30-day history keep (4b and 4c).
+5. Done (2026-12-07): the Albums tab lists each album with a Remove that asks first, and "Add an album" replaces
+   "Connect a shared album"; the API state has an `albums` list and the actions `sharedAlbum` (adds) and
+   `removeAlbum`. There is no weight setting on the page yet; every album's weight is 1.0.
 6. Measure deck build ms on the frame (it is 40 to 100 times slower than a Mac) before and after, with one album and
    with two.
 
