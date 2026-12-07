@@ -106,16 +106,20 @@ object Bursts {
                 val remaining = ArrayList(event.photos.sortedWith(
                     compareBy<FramePhoto> { if ((seen[it.id]?.plays ?: 0) > 0) 1 else 0 }
                         .thenByDescending { sharpness(it) ?: -1f }))
-                val anchors = remaining.filter { (seen[it.id]?.plays ?: 0) > 0 }.map { it.takenMs } + pinnedTimes
+                val shownTimes = remaining.filter { (seen[it.id]?.plays ?: 0) > 0 }.map { it.takenMs }
                 var chosen = 0
+                // What a frame must keep away from. A frame never shown keeps away from the frames of its event already shown and from
+                // those chosen for this cycle: the moment it shows is not on the panel again. A frame already shown keeps away only from
+                // those chosen for this cycle. Counting the shown frames for it would count the frame itself (it is 0 minutes from
+                // itself), and a burst once shown could never play again in a cycle that held more than [keep] of its frames.
+                fun reference(p: FramePhoto) = if ((seen[p.id]?.plays ?: 0) > 0) pinnedTimes + allowedTimes(event, allowed) else shownTimes + pinnedTimes + allowedTimes(event, allowed)
                 while (chosen < budget && remaining.isNotEmpty()) {
                     val unseen = remaining.filter { (seen[it.id]?.plays ?: 0) == 0 }
-                    val reference = anchors + allowedTimes(event, allowed)
                     // Frames within MIN_SEPARATION_MS of one already chosen or shown are the same picture; leave them for a later cycle.
-                    val apart = { p: FramePhoto -> reference.none { kotlin.math.abs(p.takenMs - it) < MIN_SEPARATION_MS } }
+                    val apart = { p: FramePhoto -> reference(p).none { kotlin.math.abs(p.takenMs - it) < MIN_SEPARATION_MS } }
                     val pool = unseen.filter(apart).ifEmpty { if (unseen.isEmpty()) remaining.filter(apart) else emptyList() }
                     if (pool.isEmpty()) break
-                    val next = if (reference.isEmpty()) pool.first() else pool.maxByOrNull { p -> reference.minOf { kotlin.math.abs(p.takenMs - it) } }!!
+                    val next = pool.maxByOrNull { p -> reference(p).minOfOrNull { kotlin.math.abs(p.takenMs - it) } ?: Long.MAX_VALUE }!!
                     remaining.remove(next)
                     val hash = hashes[next.id]
                     if (hash != null && chosenHashes.any { PhotoSimilarity.near(hash, it, threshold) }) { similar++; continue }
@@ -123,11 +127,10 @@ object Bursts {
                     if (hash != null) chosenHashes += hash
                 }
                 // What is left was either the same picture as a chosen or shown frame (by hash or by time) or simply over the limit.
-                val settled = anchors + allowedTimes(event, allowed)
                 for (photo in remaining) {
                     val hash = hashes[photo.id]
                     val same = (hash != null && chosenHashes.any { PhotoSimilarity.near(hash, it, threshold) }) ||
-                        settled.any { kotlin.math.abs(photo.takenMs - it) < MIN_SEPARATION_MS }
+                        reference(photo).any { kotlin.math.abs(photo.takenMs - it) < MIN_SEPARATION_MS }
                     if (same) similar++ else held++
                 }
                 continue

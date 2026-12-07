@@ -202,4 +202,30 @@ class BurstsTest {
         assertTrue("the frame 45 seconds from a shown one waits: $kept", "near" !in kept)
         assertEquals(setOf("far", "also"), kept.toSet())
     }
+
+    @Test fun aBurstAlreadyShownPlaysAgainWhenAWholeCycleHoldsMoreThanThreeOfItsFrames() {
+        // Eight frames five minutes apart, all shown before. Each used to count itself as a shown frame nearby, so none was let in.
+        val frames = (0 until 8).map { photo("f$it", 0, 9 * 60 + it * 5) }
+        val seen = frames.associate { it.id to PlayRecord(5L, 1) }
+        val kept = Bursts.thin(frames, seen, sharpness = { null }).kept
+        assertEquals("a burst takes at most three frames of a cycle, shown or not", 3, kept.size)
+        val times = kept.map { it.takenMs }.sorted()
+        assertTrue("the frames let in are not neighbours of one instant", times.zipWithNext().all { (a, b) -> b - a >= Bursts.MIN_SEPARATION_MS })
+    }
+
+    @Test fun aShownFrameStillKeepsAwayFromTheOnesChosenForTheSameCycle() {
+        // Four shown frames half a minute apart: any two chosen would be the same picture, so one goes in.
+        val frames = (0 until 4).map { photo("f$it", (9 * 60) * minute + it * 30_000L) }
+        val seen = frames.associate { it.id to PlayRecord(5L, 1) }
+        assertEquals(1, Bursts.thin(frames, seen, sharpness = { null }).kept.size)
+    }
+
+    @Test fun aFrameNeverShownStillKeepsAwayFromAShownFrameOfItsEvent() {
+        // The shown frame is in the event, and a never-shown frame a minute from it is the same picture: it waits, as before.
+        val shown = (0 until 4).map { photo("s$it", 0, 9 * 60 + it * 30) }
+        val twin = photo("twin", 0, 9 * 60 + 1)
+        val seen = shown.associate { it.id to PlayRecord(5L, 1) }
+        val kept = Bursts.thin(shown + twin, seen, sharpness = { null }).kept
+        assertTrue("twin" !in kept.map { it.id })
+    }
 }
