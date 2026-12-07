@@ -99,7 +99,8 @@ $script</script></body></html>""".trimIndent()
       const detail=h.needsSetup?'Connect an album on the Albums tab to get started.':attention?'Your saved photos can keep playing. '+esc(a.lastSyncError||a.lastCountError||'')+' The log on the Advanced tab has the rest.':h.syncing?'The slideshow keeps playing while your album updates.':'Album connected. Automatic checks enabled.';
       const link=h.needsSetup?"<a class='text-link' href='#albums'>Open Albums \u2197</a>":attention?"<a class='text-link' href='#advanced'>View details \u2197</a>":'';
       return {tone:h.needsSetup||attention?'attention':'healthy',show:!!(h.needsSetup||attention),html:'<span class="status-dot" aria-hidden="true"></span><div><strong>'+title+'</strong><p>'+detail+'</p></div>'+link};}
-    function albumLineHtml(s){const a=s.album;return '<a href="#albums">'+esc(a.title)+'</a> \u00b7 '+a.photoCount+' photos \u00b7 '+a.pending+' waiting'+(a.lastCountCheck==null?'':' \u00b7 checked '+formatShort(a.lastCountCheck,s.zoneId,s.timeMs))+' \u00b7 refreshed '+formatShort(a.lastSuccessfulSync,s.zoneId,s.timeMs);}
+    function albumTitles(s){const l=s.albums||[];return l.length?l.map(x=>esc(x.title)).join(' + '):esc(s.album.title);}
+    function albumLineHtml(s){const a=s.album;return '<a href="#albums">'+albumTitles(s)+'</a> \u00b7 '+a.photoCount+' photos \u00b7 '+a.pending+' waiting'+(a.lastCountCheck==null?'':' \u00b7 checked '+formatShort(a.lastCountCheck,s.zoneId,s.timeMs))+' \u00b7 refreshed '+formatShort(a.lastSuccessfulSync,s.zoneId,s.timeMs);}
     function playbackHtml(s){const n=s.now,fav=n.slideFavorite;
       return '<form method="post" class="playback-actions" style="margin-top:14px;padding-top:0;border-top:0">'
         +'<button name="action" value="previous" class="secondary" aria-label="Previous photo"><span aria-hidden="true">\u2190</span><span class="btn-text"> Previous</span></button>'

@@ -131,6 +131,14 @@ class FrameViewTest {
         assertFalse("no check yet means no checked part", view(base, "v.albumLineHtml(s)").contains("checked"))
     }
 
+    @Test fun theLineAboutTheAlbumNamesEveryAlbumAndCountsThePool() {
+        val rows = listOf(FrameApi.AlbumRow("legacy", "Family", 15_500, 15_389, 1L, 1.0), FrameApi.AlbumRow("k3a9xz", "Trip <b>", 43, 18, 1L, 1.0))
+        val line = view(base.copy(albums = rows, album = base.album.copy(title = "Family", photoCount = 15_407)), "v.albumLineHtml(s)")
+        assertTrue(line, line.contains("Family + Trip &lt;b&gt;") && line.contains("15407 photos"))
+        assertFalse("a title is text, never markup", line.contains("<b>"))
+        assertTrue("with no list the first album's title still shows", view(base.copy(albums = emptyList()), "v.albumLineHtml(s)").contains(base.album.title.take(5)))
+    }
+
     @Test fun theAlbumListShowsEveryAlbumWithARemoveThatAsksFirst() {
         val rows = listOf(FrameApi.AlbumRow("legacy", "Family", 15_500, 15_389, 1_700_000_000_000L, 1.0), FrameApi.AlbumRow("k3a9xz", "Trip \"2026\"", 151, 132, null, 1.0))
         val html = view(base.copy(albums = rows), "v.albumsHtml(s)")
