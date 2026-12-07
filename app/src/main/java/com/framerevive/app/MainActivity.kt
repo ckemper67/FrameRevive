@@ -204,13 +204,17 @@ class MainActivity : Activity() {
         if (held != null && held.first === photos) return held.second
         return DayIndex(photos).also { dayIndexed = photos to it }
     }
-    /** The main album as synced, before the favorites album is merged into [photos]. */
-    @Volatile private var mainPhotos = emptyList<FramePhoto>()
+    /**
+     * The albums as synced and saved, in play order, before the favorites album is merged into [photos]. The list is replaced whole and never
+     * changed in place; change it through [updateAlbums], which one thread at a time may do.
+     */
+    @Volatile private var albums = emptyList<SavedAlbum>()
+    private val albumsLock = Any()
+    private fun updateAlbums(change: (List<SavedAlbum>) -> List<SavedAlbum>) = synchronized(albumsLock) { albums = change(albums) }
     /** The second shared album ("Frame favorites"): its photos are favorites as they are. */
     @Volatile private var favoriteAlbum = emptyList<FramePhoto>()
     @Volatile private var favoriteAlbumLink = ""
     /** What opens a photo of each album in Google Photos, saved with the album and read back at start. */
-    @Volatile private var mainShare: ShareLink? = null
     @Volatile private var favoriteAlbumShare: ShareLink? = null
     /** The pictures of the collage or pair on screen as shares of the image, for the page's click-through. */
     @Volatile private var tileRects: List<PhotoLinks.Tile> = emptyList()
@@ -229,10 +233,11 @@ class MainActivity : Activity() {
     private val history = PhotoHistory<FrameSlide> { it.id }
     private val DATE_ON_PICTURE = "picture"
     private val DATE_UNDER_GROUP = "group"
-    private var albumId = ""
-    private var sharedLink = ""
+    // Until albums can be added, the album that is read, checked and named on the page is the first one.
+    private val albumId get() = albums.firstOrNull()?.sourceId.orEmpty()
+    private val sharedLink get() = albums.firstOrNull()?.link.orEmpty()
     private var lastPhotoRecovery = 0L
-    private var title = "FrameRevive"
+    private val title get() = albums.firstOrNull()?.title ?: "FrameRevive"
     @Volatile private var generation = 0
     @Volatile private var active = false
     @Volatile private var closed = false
@@ -420,12 +425,13 @@ class MainActivity : Activity() {
         events.emit("session", "saved quality loaded", mapOf("ms" to android.os.SystemClock.elapsedRealtime() - savedLoadStart, "scored" to qualityScores.size, "hashes" to hashes.size))
         try {
             val seed = File(filesDir, "album-seed.json")
-            val catalog = File(filesDir, "album.json")
-            val source = if (seed.exists()) seed else catalog
-            if (source.exists()) {
-                val json = JSONObject(source.readText())
-                readCatalog(json)
-                if (source == seed) { saveCatalog(json); seed.delete() }
+            if (seed.exists()) {
+                val seeded = AlbumStore.parse(seed.readText(), AlbumStore.LEGACY, recordedAlbumCount(AlbumStore.LEGACY))
+                check(seeded.photos.isNotEmpty()) { "Photo index is empty." }
+                saveAlbum(seeded); seed.delete()
+            }
+            if (filesDir.list().orEmpty().any { AlbumStore.idOf(it) != null }) {
+                loadAlbums()
                 resolveShares()
             }
             status.text = "$title · ${photos.size} photos\nNewest photos + this time in past years"
@@ -475,25 +481,21 @@ class MainActivity : Activity() {
         handler.post(clock)
     }
 
-    private fun readCatalog(json: JSONObject) {
-        val rows = json.getJSONArray("photos")
-        val list = (0 until rows.length()).map { i ->
-            val p = rows.getJSONObject(i)
-            PhotoJson.read(p)
-        }
-        check(list.isNotEmpty()) { "Photo index is empty." }
-        albumId = json.getString("albumId"); title = json.optString("title", "Your photo frame")
-        sharedLink = json.optString("sharedLink")
-        mainShare = json.optString("shareBase").takeIf { it.isNotBlank() }?.let { ShareLink(it, json.optString("shareKey")) }
-        if (json.optLong("syncedAt") > prefs.getLong("lastSuccessfulSync", 0))
-            prefs.edit().putLong("lastSuccessfulSync", json.optLong("syncedAt")).apply()
-        if (sharedLink.isNotBlank()) client = PrivatePhotosClient(this, anonymous = true)
+    /** The size an album's file does not carry, as the build before this one kept it: in the preferences, for the one album it had. */
+    private fun recordedAlbumCount(id: String): Int? = if (id == AlbumStore.LEGACY && prefs.contains("fullAlbumCount")) prefs.getInt("fullAlbumCount", 0) else null
+
+    private fun loadAlbums() {
+        val loaded = AlbumStore.loadAll(filesDir, null, ::recordedAlbumCount)
+        check(loaded.any { it.photos.isNotEmpty() }) { "Photo index is empty." }
+        albums = loaded
+        val newest = loaded.maxOf { it.syncedAt }
+        if (newest > prefs.getLong("lastSuccessfulSync", 0)) prefs.edit().putLong("lastSuccessfulSync", newest).apply()
+        if (loaded.first().link.isNotBlank()) client = PrivatePhotosClient(this, anonymous = true)
         else runCatching { client.loadSavedSession() }
         // Cached catalog path: prepare the recency order here too, off the rebuild, or the deck sorts
         // 15,000 photos on the UI thread every time the frame starts.
-        mainPhotos = list
         loadFavoriteAlbum()
-        val combined = combine(list)
+        val combined = combine(loaded)
         photosByRecency = combined.byRecency
         photos = combined.photos; rebuild()
     }
@@ -501,21 +503,23 @@ class MainActivity : Activity() {
     private class Combined(val photos: List<FramePhoto>, val byRecency: List<FramePhoto>)
 
     /**
-     * The photos playback works from: the main album and the favorites album, with the main twins of live favorites
+     * The photos playback works from: the albums as one pool (see [AlbumPool]) and the favorites album, with the twins of live favorites
      * left out. Seeds the favorites album's photos as favorites once the saved stars are read (so an un-starred one is
-     * not seeded back). Sorts the album once, so it belongs on a worker thread.
+     * not seeded back). Sorts the pool once, so it belongs on a worker thread.
      */
-    private fun combine(main: List<FramePhoto>): Combined {
+    private fun combine(albums: List<SavedAlbum>): Combined {
         if (favoritesReady && favoriteAlbum.isNotEmpty() && favorites.seed(favoriteAlbum.map { it.id }, System.currentTimeMillis()) > 0) saveFavorites()
-        val merged = FavoriteAlbum.merge(main, favoriteAlbum, favorites.vetoed)
+        val pooled = AlbumPool.merge(albums.map { Album(it.title, it.photos, it.weight) })
+        val merged = FavoriteAlbum.merge(pooled.photos, favoriteAlbum, favorites.vetoed)
         lastMerge = merged
         return Combined(merged.photos, merged.photos.sortedByDescending { it.takenMs })
     }
 
     /** Rebuilds the playback pool after the favorites album or the stars changed. Runs on the network thread. */
     private fun applyCombined() {
-        if (mainPhotos.isEmpty()) return
-        val combined = combine(mainPhotos)
+        val current = albums
+        if (current.isEmpty()) return
+        val combined = combine(current)
         handler.post { if (!closed) { photosByRecency = combined.byRecency; photos = combined.photos; rebuild(); planPreloads() } }
     }
 
@@ -562,7 +566,7 @@ class MainActivity : Activity() {
         network.execute { applyCombined() }
     }
 
-    private fun saveCatalog(json: JSONObject) = PrivatePhotosClient.writeAtomic(File(filesDir, "album.json"), json.toString().toByteArray(Charsets.UTF_8))
+    private fun saveAlbum(album: SavedAlbum) = PrivatePhotosClient.writeAtomic(File(filesDir, AlbumStore.fileName(album.id)), AlbumStore.toJson(album).toString().toByteArray(Charsets.UTF_8))
     /** Writes the play history off the UI thread; the file holds one short row per photo. */
     private fun flushHistory() {
         pendingPlays.set(0)
@@ -595,7 +599,8 @@ class MainActivity : Activity() {
         builtWithSeasonal = seasonalKey == seasonalKeyNow()
         val cycle = PlaybackEngine.buildCycle(photos, day, cycleSettings(),
             playHistory, photosByRecency.ifEmpty { photos.sortedByDescending { it.takenMs } }, seasonalPhotos,
-            hashes, { qualityScores[it.id] }, priorityIds, keep = sharpnessGate(), favorites = favorites.ids)
+            hashes, { qualityScores[it.id] }, priorityIds, keep = sharpnessGate(), favorites = favorites.ids,
+            albums = AlbumWeights(albums.map { it.weight }, System.currentTimeMillis()))
         deckMs = cycle.deckNanos/1_000_000
         events.emit("deck", "built", mapOf("total" to photos.size, "plan" to cycle.playlist.size, "ms" to deckMs, "similarSkipped" to cycle.similarSkipped, "burstHeld" to cycle.burstHeld,
             "sharpness" to prefs.getString("skipBlurry", null), "median" to qualityMedian(), "scored" to qualityScores.size, "withDetails" to qualityDetails.size))
@@ -614,10 +619,10 @@ class MainActivity : Activity() {
             stillWanted = { !closed && active && !sleeping && sharedLink == source && !syncing.get() },
             work = { PrivatePhotosClient(this, anonymous = true).sharedCount(source) },
             onSuccess = { count ->
-                events.emit("sync", "count_check", mapOf("album" to "main", "observed" to count, "known" to prefs.getInt("fullAlbumCount", photos.size)))
+                events.emit("sync", "count_check", mapOf("album" to "main", "observed" to count, "known" to (albums.firstOrNull()?.itemCount ?: photos.size)))
                 prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).putInt("observedCount", count ?: -1).apply()
                 handler.post {
-                    if (!closed && active && !sleeping && sharedLink == source && count != null && count != prefs.getInt("fullAlbumCount", photos.size)) sync()
+                    if (!closed && active && !sleeping && sharedLink == source && count != null && count != (albums.firstOrNull()?.itemCount ?: photos.size)) sync()
                 }
             },
             onGiveUp = { e -> events.emit("sync", "count_error", mapOf("album" to "main", "what" to FrameDiagnostics.errorSummary(safeMessage(e)), "message" to safeMessage(e))); prefs.edit().putLong("lastCountCheck", System.currentTimeMillis()).apply() },
@@ -744,11 +749,13 @@ class MainActivity : Activity() {
      * does not wait behind that read.
      */
     private fun resolveShares() {
-        val main = sharedLink.takeIf { it.isNotBlank() && mainShare == null }
+        val missing = albums.filter { it.link.isNotBlank() && it.share == null }
         val favorites = favoriteAlbumLink.takeIf { it.isNotBlank() && favoriteAlbumShare == null }
-        if (main == null && favorites == null) return
+        if (missing.isEmpty() && favorites == null) return
         Thread {
-            main?.let { link -> runCatching { PrivatePhotosClient(this, anonymous = true).shareFor(link) }.getOrNull()?.let { if (sharedLink == link && mainShare == null) mainShare = it } }
+            for (album in missing) runCatching { PrivatePhotosClient(this, anonymous = true).shareFor(album.link) }.getOrNull()?.let { found ->
+                updateAlbums { list -> list.map { if (it.id == album.id && it.link == album.link && it.share == null) it.copy(share = found) else it } }
+            }
             favorites?.let { link -> runCatching { PrivatePhotosClient(this, anonymous = true).shareFor(link) }.getOrNull()?.let { if (favoriteAlbumLink == link && favoriteAlbumShare == null) favoriteAlbumShare = it } }
         }.apply { isDaemon = true; name = "share-links"; start() }
     }
@@ -1259,20 +1266,22 @@ class MainActivity : Activity() {
                 val actualTitle = shared?.title ?: targetTitle
                 val fresh = (shared?.photos ?: reader.sync(targetId, progress))
                 // Sorted once here, on the sync thread: the deck cannot afford to sort 15,000 photos per rebuild.
-                val combined = combine(fresh)
+                // The album read, as it will be kept. Reading a different album replaces the one in its place (the file keeps its name), with a weight of its own.
+                val current = albums.firstOrNull()?.takeIf { !changingAlbum }
+                val updated = SavedAlbum(current?.id ?: AlbumStore.LEGACY, targetShared, actualTitle, fresh, shared?.share, shared?.itemCount ?: fresh.size,
+                    System.currentTimeMillis(), current?.weight ?: 1.0, targetId)
+                val next = if (albums.any { it.id == updated.id }) albums.map { if (it.id == updated.id) updated else it } else albums + updated
+                val combined = combine(next)
                 val byRecency = combined.byRecency
                     .map { p -> p.copy(discoveredMs = if (changingAlbum) 0 else existing[p.id]?.discoveredMs ?: discovered) }
-                val rows = JSONArray()
-                fresh.forEach { p -> rows.put(PhotoJson.write(p, withDiscovered = true)) }
-                saveCatalog(JSONObject().put("albumId", targetId).put("title", actualTitle).put("sharedLink", targetShared).put("photos", rows).put("syncedAt", System.currentTimeMillis())
-                    .put("shareBase", shared?.share?.base.orEmpty()).put("shareKey", shared?.share?.key.orEmpty()))
-                mainShare = shared?.share
-                prefs.edit().putLong("lastSuccessfulSync", System.currentTimeMillis()).putInt("fullAlbumCount", shared?.itemCount ?: fresh.size)
+                saveAlbum(updated)
+                // The size also stays in the preferences, which the build before this one reads.
+                prefs.edit().putLong("lastSuccessfulSync", System.currentTimeMillis()).putInt("fullAlbumCount", updated.itemCount)
                     .remove("nextSyncAttemptAt").apply()
                 events.emit("sync", "ok", mapOf("photos" to fresh.size))
                 syncAttempts = 0
                 handler.removeCallbacks(syncRetry)
-                mainPhotos = fresh
+                updateAlbums { list -> if (list.any { it.id == updated.id }) list.map { if (it.id == updated.id) updated else it } else list + updated }
                 val valid = combined.photos.map { cached(it).name }.toHashSet()
                 File(filesDir, "photo-cache").listFiles()?.filter { it.extension == "jpg" && it.name !in valid }?.forEach { it.delete() }
                 handler.post {
@@ -1289,7 +1298,7 @@ class MainActivity : Activity() {
                         val hasAdditions = priorityIds.isNotEmpty()
                         flushQuality()
                         chooser.forgetCollagePlan()
-                        albumId = targetId; title = actualTitle; sharedLink = targetShared; client = reader
+                        client = reader
                         photos = combined.photos; photosByRecency = byRecency; rebuild(); planPreloads()
                         setupMessage = "Connected${if (targetShared.isNotBlank()) " through shared link (no account cookies)" else ""}. Displaying $title (${combined.photos.size} photos)."
                         status.text = "$title · ${combined.photos.size} photos\nUpdated ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())} · checks hourly"
