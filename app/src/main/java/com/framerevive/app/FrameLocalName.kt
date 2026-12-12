@@ -7,6 +7,29 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.util.Collections
 
+private const val RETRY_MS = 2000L
+private const val ANNOUNCE_MS = 30_000L
+private const val MAX_SESSION_FAILURES = 3
+private const val STATUS_ACTIVE = "Local hostname active; requires mDNS support on your network."
+private const val STATUS_WAITING = "Local hostname waiting for a network address."
+private const val STATUS_UNAVAILABLE = "Local hostname unavailable. Use the IP link or a router DHCP reservation."
+private val GROUP: InetAddress = InetAddress.getByName("224.0.0.251")
+
+/** The interface and address to answer from, or null when the frame has no usable Wi-Fi address. */
+internal fun siteLocalV4(): Pair<NetworkInterface, Inet4Address>? {
+    for (n in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+        if (!n.isUp || n.isLoopback) continue
+        val address = Collections.list(n.inetAddresses).filterIsInstance<Inet4Address>()
+            .firstOrNull { it.isSiteLocalAddress } ?: continue
+        return n to address
+    }
+    return null
+}
+
+/** True when the serving socket must be torn down: never bound, bound to another address, or failing. */
+internal fun sessionNeedsRebuild(announced: Inet4Address?, current: Inet4Address, failures: Int): Boolean =
+    announced == null || announced != current || failures >= MAX_SESSION_FAILURES
+
 /** Minimal IPv4 mDNS hostname responder. No management key is advertised. */
 class FrameLocalName(context: Context, val hostname: String) : AutoCloseable {
     @Volatile var status = "Starting local hostname…"
@@ -15,40 +38,72 @@ class FrameLocalName(context: Context, val hostname: String) : AutoCloseable {
     @Volatile private var socket: MulticastSocket? = null
     private val lock = context.applicationContext.getSystemService(WifiManager::class.java)
         .createMulticastLock("FrameReviveLocalName").apply { setReferenceCounted(false) }
+
+    // The binding is rebuilt whenever it stops matching the network, because a Wi-Fi reconnect drops the
+    // multicast group and leaves a socket that looks open but answers nothing. Rebuilding is cheap and
+    // keeps the name alive across sleep, roaming and DHCP changes without any platform network callback.
     private val worker = Thread({
         try {
             lock.acquire()
-            val network = Collections.list(NetworkInterface.getNetworkInterfaces()).firstOrNull { n ->
-                n.isUp && !n.isLoopback && Collections.list(n.inetAddresses).any { it is Inet4Address && it.isSiteLocalAddress }
-            } ?: error("Wi-Fi unavailable")
-            val group = InetAddress.getByName("224.0.0.251")
-            val s = MulticastSocket(null).apply {
-                reuseAddress = true; bind(InetSocketAddress(5353)); soTimeout = 1000
-                timeToLive = 255; networkInterface = network
-                joinGroup(InetSocketAddress(group, 5353), network)
-            }
-            socket = s
-            status = "Local hostname active; requires mDNS support on your network."
+            var session: MulticastSocket? = null
+            var announced: Inet4Address? = null
+            var failures = 0
+            var announcedAt = 0L
             while (!closed) {
+                val current = siteLocalV4()
+                if (current == null) {
+                    session?.close(); session = null; announced = null; failures = 0
+                    if (status != STATUS_WAITING) status = STATUS_WAITING
+                    Thread.sleep(RETRY_MS); continue
+                }
+                val (network, address) = current
+                if (sessionNeedsRebuild(announced, address, failures)) {
+                    session?.close()
+                    session = runCatching { listen(network) }.getOrNull()
+                    announced = if (session == null) null else address
+                    failures = 0
+                    announcedAt = 0L // refresh client caches right after every bind
+                }
+                val serving = session
+                if (serving == null) { status = STATUS_UNAVAILABLE; Thread.sleep(RETRY_MS); continue }
+                if (status != STATUS_ACTIVE) status = STATUS_ACTIVE
                 try {
                     val packet = DatagramPacket(ByteArray(1500), 1500)
-                    s.receive(packet)
-                    val ip = Collections.list(network.inetAddresses).firstOrNull { it is Inet4Address && it.isSiteLocalAddress } ?: continue
-                    val answer = MdnsHostname.answer(packet.data.copyOf(packet.length), hostname, ip.address,
+                    serving.receive(packet)
+                    val answer = MdnsHostname.answer(packet.data.copyOf(packet.length), hostname, address.address,
                         packet.port != 5353) ?: continue
                     val unicast = packet.port != 5353 || answer.second
-                    s.send(DatagramPacket(answer.first, answer.first.size,
-                        if (unicast) packet.address else group, if (unicast) packet.port else 5353))
+                    serving.send(DatagramPacket(answer.first, answer.first.size,
+                        if (unicast) packet.address else GROUP, if (unicast) packet.port else 5353))
+                    failures = 0
                 } catch (_: SocketTimeoutException) { }
                 catch (_: IllegalArgumentException) { /* Ignore malformed multicast traffic. */ }
+                catch (_: Exception) { failures++ } // a stale binding, not a dead responder
+                val now = System.currentTimeMillis()
+                if (now - announcedAt >= ANNOUNCE_MS) {
+                    announcedAt = now
+                    val bytes = runCatching { MdnsHostname.announce(hostname, address.address) }.getOrNull()
+                    if (bytes != null) runCatching { serving.send(DatagramPacket(bytes, bytes.size, GROUP, 5353)) }
+                }
             }
         } catch (_: Exception) {
-            if (!closed) status = "Local hostname unavailable. Use the IP link or a router DHCP reservation."
+            if (!closed) status = STATUS_UNAVAILABLE
         } finally {
             socket?.close()
             if (lock.isHeld) lock.release()
         }
     }, "FrameRevive-mDNS").apply { isDaemon = true; start() }
+
+    private fun listen(network: NetworkInterface): MulticastSocket {
+        val s = MulticastSocket(null).apply {
+            reuseAddress = true; bind(InetSocketAddress(5353)); soTimeout = 1000
+            timeToLive = 255; networkInterface = network
+            joinGroup(InetSocketAddress(GROUP, 5353), network)
+        }
+        socket = s
+        return s
+    }
+
     override fun close() { closed = true; socket?.close(); worker.interrupt() }
 }
 
@@ -89,10 +144,27 @@ object MdnsHostname {
             out.writeShort(if (legacy) word(0) else 0); out.writeShort(0x8400)
             out.writeShort(if (legacy) word(4) else 0); out.writeShort(1); out.writeShort(0); out.writeShort(0)
             if (legacy) out.write(query, 12, cursor - 12)
-            for (label in hostname.split('.')) { val b=label.toByteArray(Charsets.US_ASCII); require(b.size in 1..63); out.writeByte(b.size); out.write(b) }
-            out.writeByte(0); out.writeShort(1); out.writeShort(if (legacy) 1 else 0x8001)
-            out.writeInt(if (legacy) 10 else 120); out.writeShort(4); out.write(address)
+            record(out, hostname, address, if (legacy) 1 else 0x8001, if (legacy) 10 else 120)
         }
         return bytes.toByteArray() to unicast
+    }
+
+    /** Unsolicited answer with no question section, sent so client caches refresh without waiting to be asked. */
+    fun announce(hostname: String, address: ByteArray): ByteArray? {
+        if (address.size != 4) return null
+        val bytes = ByteArrayOutputStream()
+        try {
+            DataOutputStream(bytes).use { out ->
+                out.writeShort(0); out.writeShort(0x8400) // response, authoritative
+                out.writeShort(0); out.writeShort(1); out.writeShort(0); out.writeShort(0)
+                record(out, hostname, address, 0x8001, 120)
+            }
+        } catch (_: IllegalArgumentException) { return null }
+        return bytes.toByteArray()
+    }
+
+    private fun record(out: DataOutputStream, hostname: String, address: ByteArray, clazz: Int, ttl: Int) {
+        for (label in hostname.split('.')) { val b = label.toByteArray(Charsets.US_ASCII); require(b.size in 1..63); out.writeByte(b.size); out.write(b) }
+        out.writeByte(0); out.writeShort(1); out.writeShort(clazz); out.writeInt(ttl); out.writeShort(4); out.write(address)
     }
 }
